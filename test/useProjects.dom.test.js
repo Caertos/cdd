@@ -1172,6 +1172,276 @@ describe('useProjects disk discovery', () => {
     });
   });
 
+  test('keeps a custom-filename remembered project visible after down with its full identity', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const work = tempDir();
+    const file = writeCompose(work, {
+      filename: 'docker-compose.dev.yml',
+      name: 'ignored',
+      content: 'services:\n  web:\n    image: nginx\n',
+    });
+    const env = path.join(work, '.env.dev');
+    fs.writeFileSync(env, 'A=1\n');
+    fake.setCompose(file, { services: ['web', 'extra'] });
+    const options = { active: true, cwd };
+    const label = {
+      [LABEL.workingDir]: work,
+      [LABEL.configFiles]: file,
+      [LABEL.environmentFile]: env,
+    };
+    const container = makeContainer(
+      'dev-web',
+      'devproj-web-1',
+      'running',
+      'devproj',
+      'web',
+      label
+    );
+
+    const { result, rerender } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options,
+    });
+    await waitFor(() => {
+      expect(result.current.discovering).toBe(false);
+    });
+    expect(result.current.diskProjects).toEqual([]);
+
+    act(() => {
+      rerender({
+        containers: [container],
+        health: new Map([['dev-web', makeVerdict('running', 'ok')]]),
+        options,
+      });
+    });
+    await act(async () => {
+      await result.current.refreshDiskProjects();
+    });
+    expect(result.current.diskProjects).toHaveLength(1);
+    expect(result.current.projects).toHaveLength(1);
+    expect(result.current.projects[0].source).not.toBe('disk');
+
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+
+    expect(result.current.projects).toHaveLength(1);
+    const project = result.current.projects[0];
+    expect(project).toMatchObject({
+      name: 'devproj',
+      source: 'disk',
+      identity: 'label',
+      hasContainers: false,
+      workingDir: work,
+      configFiles: [file],
+      environmentFiles: [env],
+      containers: [],
+      services: ['web', 'extra'],
+      error: null,
+    });
+    expect(project.file).toMatchObject({
+      path: file,
+      dir: work,
+      filename: 'docker-compose.dev.yml',
+      projectName: 'devproj',
+      configFiles: [file],
+      services: ['web', 'extra'],
+      error: null,
+    });
+    expect(result.current.rows.map((row) => row.kind)).toEqual([
+      'separator',
+      'project',
+      'project-detail',
+    ]);
+    expect(result.current.summaries.get('devproj')).toMatchObject({
+      state: 'never',
+      headline: STRINGS.projects.summary.never(),
+    });
+    const plan = planComposeAction(project, 'up');
+    expect(plan.ok).toBe(true);
+    expect(plan.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-p',
+      'devproj',
+      '-f',
+      file,
+      '--env-file',
+      env,
+      'up',
+      '-d',
+    ]);
+    expect(plan.steps[0].display).toBe(
+      `docker compose -p devproj -f ${file} --env-file ${env} up -d`
+    );
+    expect(plan.steps[0].cwd).toBe(work);
+    expect(result.current.diskProjects).toHaveLength(1);
+    expect(
+      result.current.rows.filter((row) => row.kind === 'project')
+    ).toHaveLength(1);
+
+    fs.unlinkSync(file);
+    await act(async () => {
+      await result.current.refreshDiskProjects();
+    });
+    expect(result.current.diskProjects).toEqual([]);
+    expect(result.current.projects).toEqual([]);
+    expect(result.current.rows).toEqual([]);
+  });
+
+  test('keeps two remembered projects sharing one config file independent across down states', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const work = tempDir();
+    const file = writeCompose(work, {
+      filename: 'docker-compose.shared.yml',
+      name: 'ignored',
+      content: 'services:\n  web:\n    image: nginx\n',
+    });
+    fake.setCompose(file, { services: ['web'] });
+    const options = { active: true, cwd };
+    const shared = {
+      [LABEL.workingDir]: work,
+      [LABEL.configFiles]: file,
+    };
+    const containerA = makeContainer(
+      'a-web',
+      'a-web-1',
+      'running',
+      'a',
+      'web',
+      shared
+    );
+    const containerB = makeContainer(
+      'b-web',
+      'b-web-1',
+      'running',
+      'b',
+      'web',
+      shared
+    );
+
+    const { result, rerender } = renderProjects({
+      containers: [containerA, containerB],
+      health: new Map([
+        ['a-web', makeVerdict('running', 'ok')],
+        ['b-web', makeVerdict('running', 'ok')],
+      ]),
+      options,
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(2);
+      expect(result.current.discovering).toBe(false);
+    });
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(
+      result.current.projects.every((project) => project.source !== 'disk')
+    ).toBe(true);
+
+    act(() => {
+      rerender({
+        containers: [containerB],
+        health: new Map([['b-web', makeVerdict('running', 'ok')]]),
+        options,
+      });
+    });
+
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'b',
+      'a',
+    ]);
+    const diskA = result.current.projects.find(
+      (project) => project.name === 'a'
+    );
+    const labelB = result.current.projects.find(
+      (project) => project.name === 'b'
+    );
+    expect(diskA).toMatchObject({
+      name: 'a',
+      source: 'disk',
+      identity: 'label',
+      hasContainers: false,
+      workingDir: work,
+      configFiles: [file],
+      environmentFiles: [],
+      containers: [],
+      services: ['web'],
+      error: null,
+    });
+    expect(labelB.source).not.toBe('disk');
+    const planA = planComposeAction(diskA, 'up');
+    expect(planA.ok).toBe(true);
+    expect(planA.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-p',
+      'a',
+      '-f',
+      file,
+      'up',
+      '-d',
+    ]);
+    expect(planA.steps[0].cwd).toBe(work);
+    const planB = planComposeAction(labelB, 'up');
+    expect(planB.ok).toBe(true);
+    expect(planB.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-p',
+      'b',
+      '-f',
+      file,
+      'up',
+      '-d',
+    ]);
+    expect(planB.steps[0].cwd).toBe(work);
+
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'a',
+      'b',
+    ]);
+    for (const project of result.current.projects) {
+      expect(project).toMatchObject({
+        source: 'disk',
+        identity: 'label',
+        hasContainers: false,
+        workingDir: work,
+        configFiles: [file],
+        environmentFiles: [],
+        containers: [],
+        services: ['web'],
+        error: null,
+      });
+      expect(project.file).toMatchObject({
+        path: file,
+        dir: work,
+        filename: 'docker-compose.shared.yml',
+        projectName: project.name,
+        configFiles: [file],
+        services: ['web'],
+        error: null,
+      });
+      const plan = planComposeAction(project, 'up');
+      expect(plan.ok).toBe(true);
+      expect(plan.steps[0].spawnArgs).toEqual([
+        'compose',
+        '-p',
+        project.name,
+        '-f',
+        file,
+        'up',
+        '-d',
+      ]);
+    }
+  });
+
   test('restores PATH after the fake docker environment is cleaned up', () => {
     const before = process.env.PATH;
     const bin = createFakeDockerEnv();

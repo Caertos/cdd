@@ -23,6 +23,19 @@ function sameDiskList(previous, next) {
 }
 
 /**
+ * Key for one remembered project identity: the raw name plus its working dir
+ * and config files, so distinct -p projects sharing one file stay independent.
+ *
+ * @param {string} name
+ * @param {string|null} workingDir
+ * @param {string[]} configFiles
+ * @returns {string}
+ */
+function identityStoreKey(name, workingDir, configFiles) {
+  return [name, workingDir ?? '', ...configFiles].join('\u0000');
+}
+
+/**
  * Record the raw identity of every label project seen during the session.
  * Identities are kept in memory only, never deleted when labels disappear,
  * and updated with the latest non-empty values.
@@ -37,7 +50,44 @@ function rememberLabelIdentities(store, labelProjects) {
     const rawName = project.name;
     if (typeof rawName !== 'string' || rawName.length === 0) continue;
 
-    const existing = store.get(rawName);
+    const rawWorkingDir =
+      typeof project.workingDir === 'string' && project.workingDir.length > 0
+        ? project.workingDir
+        : null;
+    const rawConfigFiles = Array.isArray(project.configFiles)
+      ? project.configFiles.filter(
+          (entry) => typeof entry === 'string' && entry.length > 0
+        )
+      : [];
+    const rawEnvFiles = Array.isArray(project.environmentFiles)
+      ? project.environmentFiles.filter(
+          (entry) => typeof entry === 'string' && entry.length > 0
+        )
+      : [];
+
+    const complete = rawWorkingDir !== null && rawConfigFiles.length > 0;
+    let existing = null;
+    let key = null;
+
+    if (complete) {
+      key = identityStoreKey(rawName, rawWorkingDir, rawConfigFiles);
+      existing = store.get(key) ?? null;
+    } else {
+      // Preserve remembered values when a label temporarily omits paths.
+      const entries = Array.from(store.entries());
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        if (entries[i][1].name === rawName) {
+          key = entries[i][0];
+          existing = entries[i][1];
+          break;
+        }
+      }
+      if (key === null) {
+        key = identityStoreKey(rawName, rawWorkingDir, rawConfigFiles);
+        existing = store.get(key) ?? null;
+      }
+    }
+
     const next = existing
       ? {
           ...existing,
@@ -52,28 +102,13 @@ function rememberLabelIdentities(store, labelProjects) {
         };
     next.name = rawName;
 
-    if (
-      typeof project.workingDir === 'string' &&
-      project.workingDir.length > 0
-    ) {
-      next.workingDir = project.workingDir;
-    }
-    if (Array.isArray(project.configFiles)) {
-      const files = project.configFiles.filter(
-        (entry) => typeof entry === 'string' && entry.length > 0
-      );
-      if (files.length > 0) next.configFiles = files.slice();
-    }
-    if (Array.isArray(project.environmentFiles)) {
-      const envFiles = project.environmentFiles.filter(
-        (entry) => typeof entry === 'string' && entry.length > 0
-      );
-      if (envFiles.length > 0) next.environmentFiles = envFiles.slice();
-    }
+    if (rawWorkingDir !== null) next.workingDir = rawWorkingDir;
+    if (rawConfigFiles.length > 0) next.configFiles = rawConfigFiles.slice();
+    if (rawEnvFiles.length > 0) next.environmentFiles = rawEnvFiles.slice();
 
     // Re-insert so the most recently seen identity comes last.
-    store.delete(rawName);
-    store.set(rawName, next);
+    store.delete(key);
+    store.set(key, next);
   }
   return Array.from(store.values());
 }

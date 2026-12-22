@@ -12,6 +12,13 @@ const COMPOSE_FILENAMES = [
   'docker-compose.yml',
 ];
 
+const OVERRIDE_FILENAMES = [
+  'compose.override.yml',
+  'compose.override.yaml',
+  'docker-compose.override.yml',
+  'docker-compose.override.yaml',
+];
+
 const PROJECT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const SAFE_DISPLAY_TOKEN = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
@@ -33,6 +40,7 @@ const activeComposeChildren = new Set();
  * @property {string} path
  * @property {string} dir
  * @property {string} filename
+ * @property {string[]} configFiles - Main file first, then override when present
  * @property {string} projectName
  * @property {string[]} services
  * @property {string|null} error
@@ -190,6 +198,23 @@ function buildInvocation(args, options = {}) {
 
   const display = [command, ...spawnArgs].map(displayToken).join(' ');
   return { command, spawnArgs, display };
+}
+
+/**
+ * Build Compose CLI arguments that pass every config file with `-f` in order.
+ *
+ * @param {string[]} prefixArgs
+ * @param {string[]} configFiles
+ * @param {string[]} tailArgs
+ * @returns {string[]}
+ */
+function composeConfigArgs(prefixArgs, configFiles, tailArgs) {
+  const args = [...prefixArgs];
+  for (const file of configFiles) {
+    args.push('-f', file);
+  }
+  args.push(...tailArgs);
+  return args;
 }
 
 /**
@@ -559,6 +584,21 @@ export async function findComposeFile(dir, options = {}) {
   }
   if (!chosen) return null;
 
+  let override = null;
+  for (const filename of OVERRIDE_FILENAMES) {
+    const candidate = path.join(absDir, filename);
+    try {
+      const info = await fs.promises.stat(candidate);
+      if (info.isFile()) {
+        override = { filename, path: candidate };
+        break;
+      }
+    } catch {
+      // Try the next override name in precedence order.
+    }
+  }
+  const configFiles = override ? [chosen.path, override.path] : [chosen.path];
+
   const yamlName = await readTopLevelProjectName(chosen.path);
   const fallbackProjectName =
     yamlName ?? normalizeProjectName(path.basename(absDir));
@@ -585,7 +625,7 @@ export async function findComposeFile(dir, options = {}) {
 
   const jsonResult = await runCapture(
     command,
-    [...prefixArgs, '-f', chosen.path, 'config', '--format', 'json'],
+    composeConfigArgs(prefixArgs, configFiles, ['config', '--format', 'json']),
     {
       cwd: absDir,
       env,
@@ -601,7 +641,7 @@ export async function findComposeFile(dir, options = {}) {
   const runServicesFallback = async () => {
     const fallbackResult = await runCapture(
       command,
-      [...prefixArgs, '-f', chosen.path, 'config', '--services'],
+      composeConfigArgs(prefixArgs, configFiles, ['config', '--services']),
       {
         cwd: absDir,
         env,
@@ -639,9 +679,92 @@ export async function findComposeFile(dir, options = {}) {
     path: chosen.path,
     dir: absDir,
     filename: chosen.filename,
+    configFiles,
     projectName,
     services,
     error,
+  };
+}
+
+/**
+ * Probe Compose config for several files with one `config --format json` run,
+ * passing every config file and env file in order. Never rejects.
+ *
+ * @param {string[]} configFiles
+ * @param {Object} [options]
+ * @param {string} [options.workingDir]
+ * @param {string[]} [options.envFiles]
+ * @param {'plugin'|'standalone'} [options.kind]
+ * @param {number} [options.timeoutMs]
+ * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {typeof spawn} [options.spawnFn]
+ * @returns {Promise<{projectName: string|null, services: string[], error: string|null}>}
+ */
+export async function probeComposeConfig(configFiles, options = {}) {
+  const files = normalizeFileList(configFiles);
+  if (files.length === 0) {
+    return {
+      projectName: null,
+      services: [],
+      error: 'No Compose config files',
+    };
+  }
+  const envFiles = normalizeStringList(options.envFiles);
+
+  let kind = options.kind;
+  if (!kind) {
+    const availability = await checkComposeAvailability({
+      env: options.env,
+      spawnFn: options.spawnFn,
+    });
+    kind = availability.kind ?? 'plugin';
+  }
+  kind = kind === 'standalone' ? 'standalone' : 'plugin';
+
+  const timeoutMs = options.timeoutMs ?? TIMEOUTS.COMPOSE_CONFIG_SERVICES;
+  const env = {
+    ...process.env,
+    ...(options.env ?? {}),
+    COMPOSE_ANSI: 'never',
+    COMPOSE_PROGRESS: 'plain',
+  };
+  const invocation = buildInvocation(['config', '--format', 'json'], {
+    kind,
+    configFiles: files,
+    envFiles,
+  });
+  const workingDir = options.workingDir;
+  const cwd =
+    isNonEmptyString(workingDir) && !hasControlChars(workingDir)
+      ? workingDir
+      : path.dirname(files[0]);
+
+  const result = await runCapture(invocation.command, invocation.spawnArgs, {
+    cwd,
+    env,
+    spawnFn: options.spawnFn,
+    timeoutMs,
+  });
+
+  if (!result.ok) {
+    return {
+      projectName: null,
+      services: [],
+      error: configErrorText(result, timeoutMs),
+    };
+  }
+  const parsed = parseComposeConfigJson(result.stdout);
+  if (parsed === null) {
+    return {
+      projectName: null,
+      services: [],
+      error: 'Compose config returned invalid JSON',
+    };
+  }
+  return {
+    projectName: parsed.name,
+    services: parsed.services,
+    error: null,
   };
 }
 
@@ -772,9 +895,33 @@ function resolveDiskTarget(project) {
         ? fileObject.path
         : undefined;
 
-  if (!isAbsoluteExistingFile(rawPath)) {
+  let rawConfigFiles;
+  if (
+    fileObject &&
+    Array.isArray(fileObject.configFiles) &&
+    fileObject.configFiles.length > 0
+  ) {
+    rawConfigFiles = fileObject.configFiles;
+  } else if (
+    Array.isArray(project.configFiles) &&
+    project.configFiles.length > 0
+  ) {
+    rawConfigFiles = project.configFiles;
+  } else if (isNonEmptyString(rawPath)) {
+    rawConfigFiles = [rawPath];
+  } else {
+    rawConfigFiles = [];
+  }
+
+  if (rawConfigFiles.length === 0) {
     return invalidTarget('invalid-config-file', 'disk');
   }
+  for (const candidate of rawConfigFiles) {
+    if (!isAbsoluteExistingFile(candidate)) {
+      return invalidTarget('invalid-config-file', 'disk');
+    }
+  }
+  const mainPath = isNonEmptyString(rawPath) ? rawPath : rawConfigFiles[0];
 
   let rawDir;
   if (fileObject && fileObject.dir !== undefined) {
@@ -782,7 +929,7 @@ function resolveDiskTarget(project) {
   } else if (project.workingDir !== undefined) {
     rawDir = project.workingDir;
   } else {
-    rawDir = path.dirname(rawPath);
+    rawDir = path.dirname(mainPath);
   }
 
   if (!isAbsoluteExistingDir(rawDir)) {
@@ -813,7 +960,7 @@ function resolveDiskTarget(project) {
     identity: 'file',
     projectName,
     workingDir: rawDir,
-    configFiles: [rawPath],
+    configFiles: rawConfigFiles.slice(),
     envFiles: [],
   };
 }

@@ -1131,6 +1131,7 @@ describe('discoverDiskProjects', () => {
         dir,
         filename: 'compose.yml',
         projectName: 'alpha',
+        configFiles: [chosen],
         services: ['web', 'db'],
         error: null,
       },
@@ -1178,7 +1179,7 @@ describe('discoverDiskProjects', () => {
     ).toHaveLength(2);
   });
 
-  test('returns the disk project even when a label project matches its file through a symlink; merge hides it', async () => {
+  test('returns the disk project even when a label project matches its file through a symlink; merge hides the same project', async () => {
     const fake = setupFakeDocker();
     const real = tempDir();
     const file = writeCompose(real, { name: 'alpha' });
@@ -1186,7 +1187,7 @@ describe('discoverDiskProjects', () => {
     const linkParent = tempDir();
     const link = path.join(linkParent, 'link');
     fs.symlinkSync(real, link, 'dir');
-    const label = labelProject('from-labels', {
+    const label = labelProject('alpha', {
       workingDir: link,
       configFiles: [path.join(link, 'compose.yaml')],
     });
@@ -1263,7 +1264,393 @@ describe('discoverDiskProjects', () => {
     expect(disks).toHaveLength(1);
     expect(disks[0].name).toBe('alpha');
     expect(disks[0].workingDir).toBe(work);
-    expect(disks[0].identity).toBe('file');
+    expect(disks[0].identity).toBe('label');
+    expect(disks[0].configFiles).toEqual([file]);
+    expect(disks[0].environmentFiles).toEqual([]);
+    expect(disks[0].file).toEqual({
+      path: file,
+      dir: work,
+      filename: 'compose.yaml',
+      projectName: 'alpha',
+      configFiles: [file],
+      services: ['web'],
+      error: null,
+    });
+  });
+
+  test('default disk projects include the auto-detected override and probe both files in one call', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const main = writeCompose(dir, { name: 'webproj' });
+    const override = writeCompose(dir, {
+      filename: 'compose.override.yaml',
+      name: 'ignored',
+      content: 'services:\n  extra:\n    image: redis\n',
+    });
+    fake.setCompose(main, { services: ['web', 'extra'] });
+    const snapshot = [main, override];
+
+    const { merged } = await discoverDiskProjects([], dir);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks).toHaveLength(1);
+    expect(disks[0]).toMatchObject({
+      name: 'webproj',
+      source: 'disk',
+      identity: 'file',
+      workingDir: dir,
+      configFiles: [main, override],
+      services: ['web', 'extra'],
+      error: null,
+      containers: [],
+      file: {
+        path: main,
+        dir,
+        filename: 'compose.yaml',
+        projectName: 'webproj',
+        configFiles: snapshot,
+        services: ['web', 'extra'],
+        error: null,
+      },
+    });
+    const configCalls = fake
+      .calls()
+      .filter((call) => call.args.includes('config'));
+    expect(configCalls).toHaveLength(1);
+    expect(configCalls[0].args).toEqual([
+      'compose',
+      '-f',
+      main,
+      '-f',
+      override,
+      'config',
+      '--format',
+      'json',
+    ]);
+  });
+
+  test('emits a remembered identity with a custom config filename and its full identity', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const dir = tempDir();
+    const file = writeCompose(dir, {
+      filename: 'docker-compose.dev.yml',
+      name: 'ignored',
+      content: 'services:\n  web:\n    image: nginx\n',
+    });
+    const env = path.join(dir, '.env.dev');
+    fs.writeFileSync(env, 'A=1\n');
+    fake.setCompose(file, { services: ['web', 'extra'] });
+    const remembered = [
+      {
+        name: 'devproj',
+        workingDir: dir,
+        configFiles: [file],
+        environmentFiles: [env],
+      },
+    ];
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+
+    expect(merged).toEqual([
+      {
+        name: 'devproj',
+        source: 'disk',
+        hasContainers: false,
+        identity: 'label',
+        file: {
+          path: file,
+          dir,
+          filename: 'docker-compose.dev.yml',
+          projectName: 'devproj',
+          configFiles: [file],
+          services: ['web', 'extra'],
+          error: null,
+        },
+        services: ['web', 'extra'],
+        error: null,
+        workingDir: dir,
+        configFiles: [file],
+        environmentFiles: [env],
+        containers: [],
+        realPath: file,
+      },
+    ]);
+    const configCalls = fake
+      .calls()
+      .filter((call) => call.args.includes('config'));
+    expect(configCalls).toHaveLength(1);
+    expect(configCalls[0].args).toEqual([
+      'compose',
+      '-f',
+      file,
+      '--env-file',
+      env,
+      'config',
+      '--format',
+      'json',
+    ]);
+    expect(configCalls[0].cwd).toBe(dir);
+  });
+
+  test('probes a remembered identity once with all config and env files in order', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const dir = tempDir();
+    const file1 = writeCompose(dir, {
+      filename: 'docker-compose.dev.yml',
+      name: 'ignored',
+      content: 'services:\n  web:\n    image: nginx\n',
+    });
+    const file2 = writeCompose(dir, {
+      filename: 'docker-compose.dev.override.yml',
+      name: 'ignored',
+      content: 'services: {}\n',
+    });
+    const env1 = path.join(dir, '.env');
+    const env2 = path.join(dir, '.env.local');
+    fs.writeFileSync(env1, 'A=1\n');
+    fs.writeFileSync(env2, 'B=2\n');
+    fake.setCompose(file1, { services: ['web', 'extra'] });
+    const remembered = [
+      {
+        name: 'devproj',
+        workingDir: dir,
+        configFiles: [file1, file2],
+        environmentFiles: [env1, env2],
+      },
+    ];
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks).toHaveLength(1);
+    expect(disks[0].configFiles).toEqual([file1, file2]);
+    expect(disks[0].environmentFiles).toEqual([env1, env2]);
+    expect(disks[0].file).toMatchObject({
+      path: file1,
+      dir,
+      filename: 'docker-compose.dev.yml',
+      projectName: 'devproj',
+      configFiles: [file1, file2],
+      services: ['web', 'extra'],
+      error: null,
+    });
+    const configCalls = fake
+      .calls()
+      .filter((call) => call.args.includes('config'));
+    expect(configCalls).toHaveLength(1);
+    expect(configCalls[0].args).toEqual([
+      'compose',
+      '-f',
+      file1,
+      '-f',
+      file2,
+      '--env-file',
+      env1,
+      '--env-file',
+      env2,
+      'config',
+      '--format',
+      'json',
+    ]);
+  });
+
+  test('keeps a remembered project with its config error and empty services', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const dir = tempDir();
+    const file = writeCompose(dir, {
+      filename: 'docker-compose.dev.yml',
+      name: 'ignored',
+      content: 'services:\n  web:\n    image: nginx\n',
+    });
+    fake.setCompose(file, {
+      error: 'services.web.environment.API_KEY is required',
+    });
+    const remembered = [
+      {
+        name: 'broken',
+        workingDir: dir,
+        configFiles: [file],
+        environmentFiles: [],
+      },
+    ];
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks).toHaveLength(1);
+    expect(disks[0]).toMatchObject({
+      name: 'broken',
+      identity: 'label',
+      workingDir: dir,
+      configFiles: [file],
+      environmentFiles: [],
+      services: [],
+      error: 'services.web.environment.API_KEY is required',
+      file: {
+        path: file,
+        dir,
+        filename: 'docker-compose.dev.yml',
+        projectName: 'broken',
+        configFiles: [file],
+        services: [],
+        error: 'services.web.environment.API_KEY is required',
+      },
+    });
+  });
+
+  test('skips invalid remembered identities and does not resurrect a default project in their directory', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'shop' });
+    fake.setCompose(file, { services: ['web'] });
+    const missingFile = path.join(dir, 'missing.yml');
+    const missingEnv = path.join(dir, '.env.missing');
+    const remembered = [
+      {
+        name: 'shop',
+        workingDir: dir,
+        configFiles: [missingFile],
+        environmentFiles: [],
+      },
+      {
+        name: 'shop2',
+        workingDir: dir,
+        configFiles: [file],
+        environmentFiles: [missingEnv],
+      },
+    ];
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+
+    expect(merged.filter((project) => project.source === 'disk')).toEqual([]);
+    expect(
+      fake.calls().filter((call) => call.args.includes('config'))
+    ).toHaveLength(0);
+  });
+
+  test('emits two remembered identities that share one config file with different names', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const dir = tempDir();
+    const file = writeCompose(dir, {
+      filename: 'docker-compose.shared.yml',
+      name: 'ignored',
+      content: 'services:\n  web:\n    image: nginx\n',
+    });
+    fake.setCompose(file, { services: ['web'] });
+    const remembered = [
+      { name: 'a', workingDir: dir, configFiles: [file], environmentFiles: [] },
+      { name: 'b', workingDir: dir, configFiles: [file], environmentFiles: [] },
+    ];
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks.map((project) => project.name)).toEqual(['a', 'b']);
+    expect(disks[0]).toMatchObject({
+      name: 'a',
+      source: 'disk',
+      identity: 'label',
+      hasContainers: false,
+      workingDir: dir,
+      configFiles: [file],
+      environmentFiles: [],
+      containers: [],
+      services: ['web'],
+      error: null,
+      file: {
+        path: file,
+        dir,
+        filename: 'docker-compose.shared.yml',
+        projectName: 'a',
+        configFiles: [file],
+        services: ['web'],
+        error: null,
+      },
+    });
+    expect(disks[1]).toMatchObject({
+      name: 'b',
+      source: 'disk',
+      identity: 'label',
+      workingDir: dir,
+      configFiles: [file],
+      services: ['web'],
+      file: {
+        filename: 'docker-compose.shared.yml',
+        projectName: 'b',
+        configFiles: [file],
+      },
+    });
+  });
+
+  test('keeps both override config files for a remembered project hidden by its label and shown after it disappears', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const dir = tempDir();
+    const main = writeCompose(dir, { name: 'shop' });
+    const override = writeCompose(dir, {
+      filename: 'compose.override.yaml',
+      name: 'ignored',
+      content: 'services:\n  extra:\n    image: redis\n',
+    });
+    fake.setCompose(main, { services: ['web', 'extra'] });
+    const label = labelProject('shop', {
+      workingDir: dir,
+      configFiles: [main, override],
+    });
+    const remembered = [
+      {
+        name: 'shop',
+        workingDir: dir,
+        configFiles: [main, override],
+        environmentFiles: [],
+      },
+    ];
+
+    const { merged } = await discoverDiskProjects([label], cwd, remembered);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks).toHaveLength(1);
+    expect(disks[0]).toMatchObject({
+      name: 'shop',
+      identity: 'label',
+      workingDir: dir,
+      configFiles: [main, override],
+      environmentFiles: [],
+      services: ['web', 'extra'],
+      file: {
+        path: main,
+        dir,
+        filename: 'compose.yaml',
+        projectName: 'shop',
+        configFiles: [main, override],
+        services: ['web', 'extra'],
+        error: null,
+      },
+    });
+    expect(mergeProjectLists([label], disks, remembered)).toEqual([label]);
+    const shown = mergeProjectLists([], disks, remembered);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({
+      name: 'shop',
+      identity: 'label',
+      configFiles: [main, override],
+      environmentFiles: [],
+    });
+    const labelPlan = planComposeAction(label, 'up');
+    expect(labelPlan.ok).toBe(true);
+    expect(labelPlan.steps[0].spawnArgs.slice(0, 5)).toEqual([
+      'compose',
+      '-p',
+      'shop',
+      '-f',
+      main,
+    ]);
+    expect(labelPlan.steps[0].spawnArgs.slice(5, 7)).toEqual(['-f', override]);
   });
 
   test('does not mutate remembered projects and ignores invalid remembered dirs', async () => {
@@ -1404,21 +1791,80 @@ describe('mergeProjectLists', () => {
     ]);
   });
 
-  test('filters disk projects whose resolved path matches a label config file', () => {
+  test('filters disk projects that share a label name and canonical path', () => {
     const shop = label('shop', {
       configFiles: ['/srv/shop/compose.yaml'],
     });
-    const byRealPath = disk('renamed', {
-      realPath: '/srv/shop/compose.yaml',
-    });
-    const byFilePath = disk('renamed-2', {
+    const sameName = disk('shop', {
       realPath: '/srv/other/compose.yaml',
       file: { path: '/srv/shop/./compose.yaml' },
     });
     const kept = disk('kept');
-    expect(
-      mergeProjectLists([shop], [byRealPath, byFilePath, kept])
-    ).toEqual([shop, kept]);
+    expect(mergeProjectLists([shop], [sameName, kept])).toEqual([shop, kept]);
+  });
+
+  test('does not hide a disk project only because a differently named label shares its config file', () => {
+    const sharedFile = '/srv/shared/docker-compose.shared.yml';
+    const labelB = label('b', {
+      workingDir: '/srv/shared',
+      configFiles: [sharedFile],
+    });
+    const diskA = disk('a', {
+      identity: 'label',
+      workingDir: '/srv/shared',
+      configFiles: [sharedFile],
+      realPath: sharedFile,
+      file: {
+        path: sharedFile,
+        dir: '/srv/shared',
+        filename: 'docker-compose.shared.yml',
+        projectName: 'a',
+        configFiles: [sharedFile],
+        services: ['web'],
+        error: null,
+      },
+    });
+    expect(mergeProjectLists([labelB], [diskA])).toEqual([labelB, diskA]);
+  });
+
+  test('hides each disk project only while a label with the same name exists', () => {
+    const sharedFile = '/srv/shared/docker-compose.shared.yml';
+    const makeSharedDisk = (name) =>
+      disk(name, {
+        identity: 'label',
+        workingDir: '/srv/shared',
+        configFiles: [sharedFile],
+        realPath: sharedFile,
+        file: {
+          path: sharedFile,
+          dir: '/srv/shared',
+          filename: 'docker-compose.shared.yml',
+          projectName: name,
+          configFiles: [sharedFile],
+          services: ['web'],
+          error: null,
+        },
+      });
+    const labelA = label('a', {
+      workingDir: '/srv/shared',
+      configFiles: [sharedFile],
+    });
+    const labelB = label('b', {
+      workingDir: '/srv/shared',
+      configFiles: [sharedFile],
+    });
+    const diskA = makeSharedDisk('a');
+    const diskB = makeSharedDisk('b');
+
+    expect(mergeProjectLists([labelA, labelB], [diskA, diskB])).toEqual([
+      labelA,
+      labelB,
+    ]);
+    expect(mergeProjectLists([labelB], [diskA, diskB])).toEqual([
+      labelB,
+      diskA,
+    ]);
+    expect(mergeProjectLists([], [diskA, diskB])).toEqual([diskA, diskB]);
   });
 
   test('keeps the first disk project when names repeat', () => {

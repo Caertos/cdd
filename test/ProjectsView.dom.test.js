@@ -505,6 +505,32 @@ describe('ProjectsView', () => {
     }
   });
 
+  test('renders a custom-filename disk project detail with its filename and services count', () => {
+    const custom = diskProjectFixture({
+      name: 'dev-proj',
+      filename: 'docker-compose.dev.yml',
+      services: ['web', 'extra'],
+    });
+    custom.identity = 'label';
+    custom.file.configFiles = ['/srv/dev-proj/docker-compose.dev.yml'];
+    custom.configFiles = ['/srv/dev-proj/docker-compose.dev.yml'];
+    const controls = controlsFromProjects({
+      projects: [custom],
+      selectedId: 'project:dev-proj',
+    });
+    const { getByText, container: dom } = renderProjects(controls, {
+      availableRows: 20,
+    });
+
+    expect(getByText('dev-proj')).toBeTruthy();
+    expect(
+      getByText(
+        STRINGS.projects.diskDetail.services('docker-compose.dev.yml', 2)
+      )
+    ).toBeTruthy();
+    expect(dom.textContent).toContain(STRINGS.projects.summary.never());
+  });
+
   test('shows the Compose explanation lines after the start note when needed', () => {
     const controls = buildControls({
       containers: [shopApi, shopDb],

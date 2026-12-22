@@ -341,6 +341,7 @@ describe('findComposeFile', () => {
       path: path.join(dir, 'compose.yaml'),
       dir: path.resolve(dir),
       filename: 'compose.yaml',
+      configFiles: [path.join(dir, 'compose.yaml')],
       projectName: 'myproject',
       services: ['db', 'web'],
       error: null,
@@ -360,6 +361,92 @@ describe('findComposeFile', () => {
       COMPOSE_ANSI: 'never',
       COMPOSE_PROGRESS: 'plain',
     });
+  });
+
+  test('detects the first existing override and passes both files to one config probe', async () => {
+    const root = tempDir();
+    const dir = path.join(root, 'with-override');
+    fs.mkdirSync(dir);
+    const main = path.join(dir, 'compose.yaml');
+    const override = path.join(dir, 'compose.override.yaml');
+    fs.writeFileSync(main, 'services:\n  web:\n    image: nginx\n');
+    fs.writeFileSync(override, 'services:\n  extra:\n    image: redis\n');
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    writeConfigDocker(bin, {
+      logPath,
+      json: { services: { web: {}, extra: {} } },
+    });
+    useFakeBin(bin);
+
+    const result = await findComposeFile(dir, { kind: 'plugin' });
+
+    expect(result).toEqual({
+      path: main,
+      dir: path.resolve(dir),
+      filename: 'compose.yaml',
+      configFiles: [main, override],
+      projectName: 'with-override',
+      services: ['web', 'extra'],
+      error: null,
+    });
+    const calls = readJsonLines(logPath);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual([
+      'compose',
+      '-f',
+      main,
+      '-f',
+      override,
+      'config',
+      '--format',
+      'json',
+    ]);
+    expect(calls[0].cwd).toBe(fs.realpathSync(dir));
+  });
+
+  test('follows the override filename precedence in order', async () => {
+    const root = tempDir();
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    writeConfigDocker(bin, { logPath, json: { services: { web: {} } } });
+    useFakeBin(bin);
+
+    const cases = [
+      {
+        files: ['compose.override.yml', 'compose.override.yaml'],
+        expected: 'compose.override.yml',
+      },
+      {
+        files: ['compose.override.yaml', 'docker-compose.override.yml'],
+        expected: 'compose.override.yaml',
+      },
+      {
+        files: ['docker-compose.override.yml', 'docker-compose.override.yaml'],
+        expected: 'docker-compose.override.yml',
+      },
+      {
+        files: ['docker-compose.override.yaml'],
+        expected: 'docker-compose.override.yaml',
+      },
+    ];
+
+    for (const [index, entry] of cases.entries()) {
+      const dir = path.join(root, `override-${index}`);
+      fs.mkdirSync(dir);
+      const main = path.join(dir, 'compose.yaml');
+      fs.writeFileSync(main, 'services: {}\n');
+      for (const filename of entry.files) {
+        fs.writeFileSync(path.join(dir, filename), 'services: {}\n');
+      }
+      const result = await findComposeFile(dir, { kind: 'plugin' });
+      expect(result.path).toBe(main);
+      expect(result.filename).toBe('compose.yaml');
+      expect(result.configFiles).toEqual([
+        main,
+        path.join(dir, entry.expected),
+      ]);
+    }
   });
 
   test('follows the Compose filename precedence in order', async () => {
@@ -485,6 +572,7 @@ process.exit(1);
       path: path.join(dir, 'compose.yaml'),
       dir: path.resolve(dir),
       filename: 'compose.yaml',
+      configFiles: [path.join(dir, 'compose.yaml')],
       projectName: 'cddt-desde-env',
       services: ['api', 'db'],
       error: null,
@@ -565,6 +653,52 @@ process.exit(1);
     );
     expect(configCalls).toHaveLength(2);
     expect(configCalls[1].args.slice(-2)).toEqual(['config', '--services']);
+  });
+
+  test('passes both -f files in order to the fallback config --services probe', async () => {
+    const root = tempDir();
+    const dir = path.join(root, 'fallback-override');
+    fs.mkdirSync(dir);
+    const main = path.join(dir, 'compose.yaml');
+    const override = path.join(dir, 'compose.override.yaml');
+    fs.writeFileSync(main, 'services: {}\n');
+    fs.writeFileSync(override, 'services: {}\n');
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    writeConfigDocker(bin, {
+      logPath,
+      jsonFailure: { code: 1, stderr: 'unknown flag: --format\n' },
+      services: 'web\nextra\n',
+    });
+    useFakeBin(bin);
+
+    const result = await findComposeFile(dir, { kind: 'plugin' });
+
+    expect(result.configFiles).toEqual([main, override]);
+    expect(result.services).toEqual(['web', 'extra']);
+    const configCalls = readJsonLines(logPath).filter((call) =>
+      call.args.includes('config')
+    );
+    expect(configCalls).toHaveLength(2);
+    expect(configCalls[0].args).toEqual([
+      'compose',
+      '-f',
+      main,
+      '-f',
+      override,
+      'config',
+      '--format',
+      'json',
+    ]);
+    expect(configCalls[1].args).toEqual([
+      'compose',
+      '-f',
+      main,
+      '-f',
+      override,
+      'config',
+      '--services',
+    ]);
   });
 
   test('returns null when no Compose file exists or the directory is missing', async () => {
@@ -980,6 +1114,44 @@ describe('resolveComposeTarget', () => {
     });
   });
 
+  test('accepts a disk project with multiple config files and validates all of them', () => {
+    const fixture = makeProjectFixture();
+    const project = makeDiskProject(fixture, {
+      file: {
+        path: fixture.file1,
+        dir: fixture.workDir,
+        filename: 'compose.yaml',
+        projectName: 'blog',
+        configFiles: [fixture.file1, fixture.file2],
+        services: ['web', 'extra'],
+        error: null,
+      },
+    });
+
+    expect(resolveComposeTarget(project)).toEqual({
+      ok: true,
+      reason: '',
+      source: 'disk',
+      identity: 'file',
+      projectName: 'blog',
+      workingDir: fixture.workDir,
+      configFiles: [fixture.file1, fixture.file2],
+      envFiles: [],
+    });
+
+    expect(
+      resolveComposeTarget(
+        makeDiskProject(fixture, {
+          file: {
+            path: fixture.file1,
+            dir: fixture.workDir,
+            configFiles: [fixture.file1, '/definitely/not/here/override.yml'],
+          },
+        })
+      )
+    ).toMatchObject({ ok: false, reason: 'invalid-config-file' });
+  });
+
   test('accepts a disk project whose file is a path string', () => {
     const fixture = makeProjectFixture();
     const project = {
@@ -1172,6 +1344,65 @@ describe('planComposeAction', () => {
     ]);
     expect(plan.steps[0].spawnArgs).not.toContain('-p');
     expect(plan.steps[0].cwd).toBe(fixture.workDir);
+  });
+
+  test('plans every action for a default disk project with all config files in order', () => {
+    const fixture = makeProjectFixture();
+    const project = makeDiskProject(fixture, {
+      file: {
+        path: fixture.file1,
+        dir: fixture.workDir,
+        filename: 'compose.yaml',
+        projectName: 'blog',
+        configFiles: [fixture.file1, fixture.file2],
+        services: ['web', 'extra'],
+        error: null,
+      },
+    });
+
+    for (const action of ['up', 'down', 'restart', 'rebuild']) {
+      const plan = planComposeAction(project, action);
+      expect(plan.ok).toBe(true);
+      for (const step of plan.steps) {
+        expect(step.spawnArgs.slice(0, 5)).toEqual([
+          'compose',
+          '-f',
+          fixture.file1,
+          '-f',
+          fixture.file2,
+        ]);
+        expect(step.display).toContain(
+          `docker compose -f ${fixture.file1} -f ${fixture.file2}`
+        );
+        expect(step.cwd).toBe(fixture.workDir);
+      }
+    }
+
+    const up = planComposeAction(project, 'up');
+    expect(up.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-f',
+      fixture.file1,
+      '-f',
+      fixture.file2,
+      'up',
+      '-d',
+    ]);
+    expect(up.commands).toEqual([
+      `docker compose -f ${fixture.file1} -f ${fixture.file2} up -d`,
+    ]);
+
+    const rebuild = planComposeAction(project, 'rebuild');
+    expect(rebuild.steps).toHaveLength(2);
+    expect(rebuild.steps[0].spawnArgs.slice(-2)).toEqual([
+      'build',
+      '--no-cache',
+    ]);
+    expect(rebuild.steps[1].spawnArgs.slice(-3)).toEqual([
+      'up',
+      '-d',
+      '--force-recreate',
+    ]);
   });
 
   test('plans a default disk project without -p or env files even when extra fields exist', () => {
@@ -1565,6 +1796,53 @@ process.stdout.write('done\\n');
       'compose',
       '-f',
       fixture.file1,
+      'up',
+      '-d',
+    ]);
+    expect(logged.cwd).toBe(fixture.workDir);
+  });
+
+  test('spawns a default disk project with all config files in order', async () => {
+    const fixture = makeProjectFixture();
+    const logPath = path.join(fixture.root, 'run.json');
+    const bin = fakeBin();
+    bin.write(
+      'docker',
+      `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+  args: process.argv.slice(2),
+  cwd: process.cwd(),
+}));
+process.stdout.write('done\\n');
+`
+    );
+    useFakeBin(bin);
+
+    const project = makeDiskProject(fixture, {
+      file: {
+        path: fixture.file1,
+        dir: fixture.workDir,
+        filename: 'compose.yaml',
+        projectName: 'blog',
+        configFiles: [fixture.file1, fixture.file2],
+        services: ['web', 'extra'],
+        error: null,
+      },
+    });
+    const result = await runCompose(['up', '-d'], {
+      project,
+      onLine: () => {},
+    });
+
+    expect(result).toEqual({ code: 0, cancelled: false });
+    const logged = JSON.parse(fs.readFileSync(logPath, 'utf8'));
+    expect(logged.args).toEqual([
+      'compose',
+      '-f',
+      fixture.file1,
+      '-f',
+      fixture.file2,
       'up',
       '-d',
     ]);
