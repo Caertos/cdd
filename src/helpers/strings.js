@@ -20,6 +20,52 @@ export const STRINGS = {
     created: 'sorted: newest first',
   },
 
+  // ── Projects ──
+  projectFound: (n) => `${n} project${n === 1 ? '' : 's'} found`,
+  projects: {
+    loose: 'Loose',
+    startNote:
+      'Starting containers only starts them; it does not recreate them from the YAML file.',
+    unknownService: 'unknown',
+    summary: {
+      up: (running, total) => `${running} of ${total} running`,
+      partial: (running, total) => `${running} of ${total} running`,
+      failing: (running, total, services) =>
+        `${running} of ${total} running · ${services} failed`,
+      down: () => 'stopped',
+    },
+    batch: {
+      progress: (label, done, total, name) =>
+        `${label} ${done} of ${total}: ${name}...`,
+      completed: (doneLabel, ok, total) =>
+        `${doneLabel} ${ok} of ${total} containers.`,
+      completedWithFailures: (doneLabel, ok, total, names) =>
+        `${doneLabel} ${ok} of ${total} containers. Failed: ${names}.`,
+      nothing: (verb) => `No containers to ${verb}.`,
+    },
+    states: { up: '●', partial: '◐', failing: '●', down: '○' },
+    collapse: { collapsed: '▶', expanded: '▼' },
+    bindings: {
+      start: {
+        label: 'Start',
+        help: 'Start stopped containers in the selection',
+      },
+      stop: { label: 'Stop', help: 'Stop running containers in the selection' },
+      restart: {
+        label: 'Restart',
+        help: 'Restart running containers in the selection',
+      },
+      logs: {
+        label: 'Logs',
+        help: 'Open the logs viewer for the selected service',
+      },
+      toggle: {
+        label: 'Fold',
+        help: 'Fold or unfold the selected project',
+      },
+    },
+  },
+
   // ── ContainerSection ──
   noContainers: 'No containers found',
 

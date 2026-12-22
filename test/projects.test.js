@@ -1,0 +1,828 @@
+/**
+ * @jest-environment node
+ */
+import {
+  extractProjectInfo,
+  groupByProject,
+  summarizeProject,
+  flattenProjectRows,
+  serviceNameOf,
+} from '../src/helpers/projects.js';
+import { STRINGS } from '../src/helpers/strings.js';
+
+const LABEL = {
+  project: 'com.docker.compose.project',
+  service: 'com.docker.compose.service',
+  workingDir: 'com.docker.compose.project.working_dir',
+  configFiles: 'com.docker.compose.project.config_files',
+  containerNumber: 'com.docker.compose.container-number',
+};
+
+function labels(project, service, extra = {}) {
+  const out = { [LABEL.project]: project };
+  if (service !== undefined) out[LABEL.service] = service;
+  return { ...out, ...extra };
+}
+
+function makeContainer(id, name, state, labelSet = {}) {
+  return { id, name, state, labels: labelSet };
+}
+
+function makeVerdict(code, level = 'ok') {
+  return { code, level, headline: code, facts: {} };
+}
+
+function projectOf(containers, name = 'shop') {
+  return { name, workingDir: null, configFiles: [], containers };
+}
+
+describe('extractProjectInfo', () => {
+  test('reads every Compose label', () => {
+    const info = extractProjectInfo({
+      [LABEL.project]: 'shop',
+      [LABEL.service]: 'db',
+      [LABEL.workingDir]: '/srv/shop',
+      [LABEL.configFiles]:
+        '/srv/shop/compose.yaml, /srv/shop/compose.override.yaml',
+      [LABEL.containerNumber]: '2',
+    });
+    expect(info).toEqual({
+      project: 'shop',
+      service: 'db',
+      workingDir: '/srv/shop',
+      configFiles: [
+        '/srv/shop/compose.yaml',
+        '/srv/shop/compose.override.yaml',
+      ],
+      containerNumber: 2,
+    });
+  });
+
+  test('parses comma-separated config files, trimming and dropping blanks', () => {
+    const info = extractProjectInfo({
+      [LABEL.project]: 'shop',
+      [LABEL.configFiles]: ' /a.yml , ,/b.yml,   , /c.yml ',
+    });
+    expect(info.configFiles).toEqual(['/a.yml', '/b.yml', '/c.yml']);
+  });
+
+  test('project-only labels fill safe defaults', () => {
+    const info = extractProjectInfo({ [LABEL.project]: 'shop' });
+    expect(info).toEqual({
+      project: 'shop',
+      service: '',
+      workingDir: null,
+      configFiles: [],
+      containerNumber: null,
+    });
+  });
+
+  test.each([
+    ['non-numeric', 'two'],
+    ['empty', ''],
+    ['blank', '   '],
+    ['negative', '-1'],
+    ['decimal', '1.5'],
+    ['exponent', '1e3'],
+    ['overflow', '99999999999999999999999'],
+  ])('invalid container number (%s) becomes null', (_label, value) => {
+    const info = extractProjectInfo({
+      [LABEL.project]: 'shop',
+      [LABEL.containerNumber]: value,
+    });
+    expect(info.containerNumber).toBeNull();
+  });
+
+  test('container number is trimmed and zero is valid', () => {
+    expect(
+      extractProjectInfo({
+        [LABEL.project]: 'shop',
+        [LABEL.containerNumber]: ' 3 ',
+      }).containerNumber
+    ).toBe(3);
+    expect(
+      extractProjectInfo({
+        [LABEL.project]: 'shop',
+        [LABEL.containerNumber]: '0',
+      }).containerNumber
+    ).toBe(0);
+  });
+
+  test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['string', 'not labels'],
+    ['number', 42],
+    ['array', []],
+    ['empty object', {}],
+  ])('%s labels return null', (_label, input) => {
+    expect(extractProjectInfo(input)).toBeNull();
+  });
+
+  test('missing, blank or non-string project returns null', () => {
+    expect(extractProjectInfo({ [LABEL.project]: '   ' })).toBeNull();
+    expect(extractProjectInfo({ [LABEL.project]: 12 })).toBeNull();
+    expect(extractProjectInfo({ [LABEL.project]: ['shop'] })).toBeNull();
+  });
+
+  test('non-string optional labels fall back safely', () => {
+    const info = extractProjectInfo({
+      [LABEL.project]: 'shop',
+      [LABEL.service]: 7,
+      [LABEL.workingDir]: { path: '/x' },
+      [LABEL.configFiles]: ['/a.yml'],
+      [LABEL.containerNumber]: 2,
+    });
+    expect(info).toEqual({
+      project: 'shop',
+      service: '',
+      workingDir: null,
+      configFiles: [],
+      containerNumber: null,
+    });
+  });
+
+  test('removes terminal control sequences and trims whitespace', () => {
+    const info = extractProjectInfo({
+      [LABEL.project]: '  \x1b[31mshop\x1b[0m  ',
+      [LABEL.service]: '\x1b[1mdb\x07',
+      [LABEL.workingDir]: '/srv/\x1b[2Jshop ',
+      [LABEL.configFiles]: '/srv/\x1b]8;;http://evil\x07shop/a.yml',
+      [LABEL.containerNumber]: '\x1b[31m2\x1b[0m',
+    });
+    expect(info).toEqual({
+      project: 'shop',
+      service: 'db',
+      workingDir: '/srv/shop',
+      configFiles: ['/srv/shop/a.yml'],
+      containerNumber: 2,
+    });
+  });
+
+  test('keeps __proto__ and constructor values as plain data', () => {
+    const protoProject = extractProjectInfo(labels('__proto__', 'constructor'));
+    expect(protoProject.project).toBe('__proto__');
+    expect(protoProject.service).toBe('constructor');
+  });
+
+  test('ignores inherited label keys', () => {
+    const inheritedOnly = Object.create({
+      [LABEL.project]: 'ghost',
+      [LABEL.service]: 'ghost-db',
+    });
+    expect(extractProjectInfo(inheritedOnly)).toBeNull();
+
+    const mixed = Object.create({ [LABEL.service]: 'inherited-db' });
+    mixed[LABEL.project] = 'real';
+    const info = extractProjectInfo(mixed);
+    expect(info.project).toBe('real');
+    expect(info.service).toBe('');
+  });
+
+  test('does not mutate the labels object', () => {
+    const input = {
+      [LABEL.project]: ' shop ',
+      [LABEL.service]: ' db ',
+      [LABEL.configFiles]: '/a.yml, /b.yml',
+    };
+    const snapshot = { ...input };
+    extractProjectInfo(input);
+    expect(input).toEqual(snapshot);
+  });
+});
+
+describe('groupByProject', () => {
+  const API = makeContainer('a-api', 'shop-api-1', 'running', {
+    [LABEL.project]: 'shop',
+    [LABEL.service]: 'api',
+  });
+  const DB = makeContainer('a-db', 'shop-db-1', 'running', {
+    [LABEL.project]: 'shop',
+    [LABEL.service]: 'db',
+  });
+  const WEB = makeContainer('b-web', 'blog-web-1', 'exited', {
+    [LABEL.project]: 'blog',
+    [LABEL.service]: 'web',
+  });
+  const LOOSE_A = makeContainer('l-a', 'scratch-a', 'running', {});
+  const LOOSE_B = makeContainer('l-b', 'scratch-b', 'exited');
+
+  test('groups by project and keeps loose containers in input order', () => {
+    const result = groupByProject([API, LOOSE_A, WEB, DB, LOOSE_B]);
+    expect(result.projects.map((p) => p.name)).toEqual(['blog', 'shop']);
+    expect(result.projects[0].containers).toEqual([WEB]);
+    expect(result.projects[1].containers).toEqual([API, DB]);
+    expect(result.loose).toEqual([LOOSE_A, LOOSE_B]);
+    expect(result.loose[0]).toBe(LOOSE_A);
+    expect(result.projects[1].containers[0]).toBe(API);
+  });
+
+  test('sorts services by name', () => {
+    const web = makeContainer(
+      'id-web',
+      'p-web-1',
+      'running',
+      labels('p', 'web')
+    );
+    const api = makeContainer(
+      'id-api',
+      'p-api-1',
+      'running',
+      labels('p', 'api')
+    );
+    const cache = makeContainer(
+      'id-cache',
+      'p-cache-1',
+      'running',
+      labels('p', 'cache')
+    );
+    const result = groupByProject([web, cache, api]);
+    expect(result.projects[0].containers.map((c) => c.id)).toEqual([
+      'id-api',
+      'id-cache',
+      'id-web',
+    ]);
+  });
+
+  test('breaks same-service ties by container name and then id', () => {
+    const z = makeContainer('id-z', 'zeta', 'running', labels('p', 'api'));
+    const a2 = makeContainer('id-a2', 'alpha', 'running', labels('p', 'api'));
+    const a1 = makeContainer('id-a1', 'alpha', 'running', labels('p', 'api'));
+    const result = groupByProject([z, a2, a1]);
+    expect(result.projects[0].containers.map((c) => c.id)).toEqual([
+      'id-a1',
+      'id-a2',
+      'id-z',
+    ]);
+  });
+
+  test('missing service sorts as empty and then by name/id', () => {
+    const withoutService = makeContainer(
+      'id-nosvc-z',
+      'zeta',
+      'running',
+      labels('p')
+    );
+    const withoutServiceA = makeContainer(
+      'id-nosvc-a',
+      'alpha',
+      'running',
+      labels('p')
+    );
+    const api = makeContainer('id-api', 'api', 'running', labels('p', 'api'));
+    const result = groupByProject([api, withoutService, withoutServiceA]);
+    expect(result.projects[0].containers.map((c) => c.id)).toEqual([
+      'id-nosvc-a',
+      'id-nosvc-z',
+      'id-api',
+    ]);
+  });
+
+  test('sanitizes service names before sorting', () => {
+    const web = makeContainer(
+      'id-web',
+      'p-web',
+      'running',
+      labels('p', '\x1b[31mweb\x1b[0m')
+    );
+    const api = makeContainer(
+      'id-api',
+      'p-api',
+      'running',
+      labels('p', ' api ')
+    );
+    const result = groupByProject([web, api]);
+    expect(result.projects[0].containers.map((c) => c.id)).toEqual([
+      'id-api',
+      'id-web',
+    ]);
+  });
+
+  test('takes workingDir and configFiles from the first container that has them', () => {
+    const first = makeContainer('id-1', 'one', 'running', labels('p', 'one'));
+    const second = makeContainer(
+      'id-2',
+      'two',
+      'running',
+      labels('p', 'two', {
+        [LABEL.workingDir]: '/srv/p',
+        [LABEL.configFiles]: '/srv/p/compose.yaml, /srv/p/extra.yaml',
+      })
+    );
+    const third = makeContainer(
+      'id-3',
+      'three',
+      'running',
+      labels('p', 'three', {
+        [LABEL.workingDir]: '/other',
+        [LABEL.configFiles]: '/other/compose.yaml',
+      })
+    );
+    const result = groupByProject([first, second, third]);
+    expect(result.projects[0].workingDir).toBe('/srv/p');
+    expect(result.projects[0].configFiles).toEqual([
+      '/srv/p/compose.yaml',
+      '/srv/p/extra.yaml',
+    ]);
+  });
+
+  test('leaves workingDir null and configFiles empty when no container has them', () => {
+    const only = makeContainer(
+      'only',
+      'p-only',
+      'running',
+      labels('p', 'only')
+    );
+    const result = groupByProject([only]);
+    expect(result.projects).toHaveLength(1);
+    expect(result.projects[0]).toMatchObject({
+      name: 'p',
+      workingDir: null,
+      configFiles: [],
+      containers: [only],
+    });
+  });
+
+  test('handles empty and non-array input', () => {
+    expect(groupByProject([])).toEqual({ projects: [], loose: [] });
+    expect(groupByProject(null)).toEqual({ projects: [], loose: [] });
+    expect(groupByProject(undefined)).toEqual({ projects: [], loose: [] });
+    expect(groupByProject('nope')).toEqual({ projects: [], loose: [] });
+    expect(groupByProject(42)).toEqual({ projects: [], loose: [] });
+  });
+
+  test('skips null and non-object entries safely', () => {
+    const valid = makeContainer(
+      'valid',
+      'valid-name',
+      'running',
+      labels('p', 'api')
+    );
+    const result = groupByProject([null, undefined, 'str', 42, valid]);
+    expect(result.projects).toHaveLength(1);
+    expect(result.projects[0].containers).toEqual([valid]);
+    expect(result.loose).toEqual([]);
+  });
+
+  test('works with __proto__ and constructor as project names', () => {
+    const proto = makeContainer(
+      'p1',
+      'proto-1',
+      'running',
+      labels('__proto__', 'api')
+    );
+    const ctor = makeContainer(
+      'c1',
+      'ctor-1',
+      'running',
+      labels('constructor', 'api')
+    );
+    const result = groupByProject([proto, ctor]);
+    expect(result.projects.map((p) => p.name)).toEqual([
+      '__proto__',
+      'constructor',
+    ]);
+    expect(result.projects.map((p) => p.containers.length)).toEqual([1, 1]);
+    expect(result.loose).toEqual([]);
+  });
+
+  test('does not mutate the input array or its containers', () => {
+    const list = [WEB, API, DB];
+    const snapshot = [...list];
+    const before = list.map((c) => ({ ...c, labels: { ...c.labels } }));
+    const result = groupByProject(list);
+    expect(list).toEqual(snapshot);
+    expect(list).toEqual(before);
+    expect(result.projects[1].containers.map((c) => c.id)).toEqual([
+      'a-api',
+      'a-db',
+    ]);
+  });
+});
+
+describe('summarizeProject', () => {
+  test('up when every container runs and every verdict is ok', () => {
+    const containers = [
+      makeContainer('a', 'shop-api-1', 'running', labels('shop', 'api')),
+      makeContainer('b', 'shop-db-1', 'running', labels('shop', 'db')),
+      makeContainer('c', 'shop-cache-1', 'running', labels('shop', 'cache')),
+    ];
+    const health = new Map([
+      ['a', makeVerdict('running', 'ok')],
+      ['b', makeVerdict('starting', 'ok')],
+      ['c', makeVerdict('running', 'ok')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary).toEqual({
+      state: 'up',
+      running: 3,
+      total: 3,
+      failingServices: [],
+      headline: STRINGS.projects.summary.up(3, 3),
+    });
+    expect(summary.headline).toBe('3 of 3 running');
+  });
+
+  test('up when verdicts are missing entirely', () => {
+    const containers = [
+      makeContainer('a', 'p-api', 'running', labels('p', 'api')),
+      makeContainer('b', 'p-db', 'running', labels('p', 'db')),
+    ];
+    expect(summarizeProject(projectOf(containers), new Map()).state).toBe('up');
+    expect(summarizeProject(projectOf(containers)).state).toBe('up');
+    expect(summarizeProject(projectOf(containers), null).state).toBe('up');
+    expect(summarizeProject(projectOf(containers), {}).state).toBe('up');
+  });
+
+  test('partial when only some containers are running', () => {
+    const containers = [
+      makeContainer('a', 'p-api', 'running', labels('p', 'api')),
+      makeContainer('b', 'p-db', 'running', labels('p', 'db')),
+      makeContainer('c', 'p-cache', 'exited', labels('p', 'cache')),
+    ];
+    const health = new Map([
+      ['a', makeVerdict('running', 'ok')],
+      ['b', makeVerdict('running', 'ok')],
+      ['c', makeVerdict('stopped', 'idle')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.state).toBe('partial');
+    expect(summary.running).toBe(2);
+    expect(summary.total).toBe(3);
+    expect(summary.failingServices).toEqual([]);
+    expect(summary.headline).toBe(STRINGS.projects.summary.partial(2, 3));
+    expect(summary.headline).toBe('2 of 3 running');
+  });
+
+  test('partial when all run but any verdict is not ok', () => {
+    const containers = [
+      makeContainer('a', 'p-api', 'running', labels('p', 'api')),
+      makeContainer('b', 'p-db', 'running', labels('p', 'db')),
+    ];
+    const health = new Map([
+      ['a', makeVerdict('running', 'ok')],
+      ['b', makeVerdict('unhealthy', 'warn')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.state).toBe('partial');
+    expect(summary.running).toBe(2);
+    expect(summary.total).toBe(2);
+    expect(summary.headline).toBe(STRINGS.projects.summary.partial(2, 2));
+  });
+
+  test('failing names each failed service in project order and dedupes', () => {
+    const containers = [
+      makeContainer('a', 'p-api', 'running', labels('p', 'api')),
+      makeContainer('b', 'p-db-1', 'exited', labels('p', 'db')),
+      makeContainer('c', 'p-db-2', 'exited', labels('p', 'db')),
+      makeContainer('d', 'p-cache', 'exited', labels('p', 'cache')),
+    ];
+    const health = new Map([
+      ['a', makeVerdict('running', 'ok')],
+      ['b', makeVerdict('crashed', 'fail')],
+      ['c', makeVerdict('crashed', 'fail')],
+      ['d', makeVerdict('crash-loop', 'fail')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.state).toBe('failing');
+    expect(summary.running).toBe(1);
+    expect(summary.total).toBe(4);
+    expect(summary.failingServices).toEqual(['db', 'cache']);
+    expect(summary.headline).toBe(
+      STRINGS.projects.summary.failing(1, 4, 'db, cache')
+    );
+    expect(summary.headline).toBe('1 of 4 running · db, cache failed');
+  });
+
+  test('failing takes precedence over down and up', () => {
+    const stopped = makeContainer('a', 'p-api', 'exited', labels('p', 'api'));
+    const downFail = new Map([['a', makeVerdict('crash-loop', 'fail')]]);
+    const down = summarizeProject(projectOf([stopped]), downFail);
+    expect(down.state).toBe('failing');
+    expect(down.running).toBe(0);
+    expect(down.failingServices).toEqual(['api']);
+    expect(down.headline).toBe(STRINGS.projects.summary.failing(0, 1, 'api'));
+
+    const running = makeContainer('b', 'p-web', 'running', labels('p', 'web'));
+    const upFail = new Map([['b', makeVerdict('crashed', 'fail')]]);
+    const up = summarizeProject(projectOf([running]), upFail);
+    expect(up.state).toBe('failing');
+    expect(up.failingServices).toEqual(['web']);
+  });
+
+  test('down when none run, even with idle or stopped verdicts', () => {
+    const containers = [
+      makeContainer('a', 'p-api', 'exited', labels('p', 'api')),
+      makeContainer('b', 'p-db', 'exited', labels('p', 'db')),
+    ];
+    const health = new Map([
+      ['a', makeVerdict('stopped', 'idle')],
+      ['b', makeVerdict('unknown', 'idle')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary).toEqual({
+      state: 'down',
+      running: 0,
+      total: 2,
+      failingServices: [],
+      headline: STRINGS.projects.summary.down(),
+    });
+    expect(summary.headline).toBe('stopped');
+  });
+
+  test('empty project is down', () => {
+    const summary = summarizeProject(projectOf([]), new Map());
+    expect(summary).toEqual({
+      state: 'down',
+      running: 0,
+      total: 0,
+      failingServices: [],
+      headline: STRINGS.projects.summary.down(),
+    });
+  });
+
+  test('missing container state falls back to running verdict codes', () => {
+    const containers = [
+      { id: 'a', name: 'a', labels: labels('p', 'a') },
+      { id: 'b', name: 'b', state: 7, labels: labels('p', 'b') },
+      { id: 'c', name: 'c', labels: labels('p', 'c') },
+      { id: 'd', name: 'd', labels: labels('p', 'd') },
+      { id: 'e', name: 'e', labels: labels('p', 'e') },
+    ];
+    const health = new Map([
+      ['a', makeVerdict('running', 'ok')],
+      ['b', makeVerdict('starting', 'ok')],
+      ['c', makeVerdict('unhealthy', 'warn')],
+      ['d', makeVerdict('restarting', 'warn')],
+      ['e', makeVerdict('stopped', 'idle')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.running).toBe(4);
+    expect(summary.total).toBe(5);
+    expect(summary.state).toBe('partial');
+  });
+
+  test('explicit non-running state wins over a running verdict', () => {
+    const containers = [
+      { id: 'a', name: 'a', state: 'exited', labels: labels('p', 'a') },
+    ];
+    const health = new Map([['a', makeVerdict('running', 'ok')]]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.running).toBe(0);
+    expect(summary.state).toBe('down');
+  });
+
+  test('failing service falls back to sanitized container name then unknown', () => {
+    const containers = [
+      makeContainer('plain', '  \x1b[31mworker\x1b[0m  ', 'exited', {}),
+      { id: 'nameless', state: 'exited', labels: {} },
+      makeContainer('partial', 'shown-name', 'exited', labels('p')),
+    ];
+    const health = new Map([
+      ['plain', makeVerdict('crashed', 'fail')],
+      ['nameless', makeVerdict('crashed', 'fail')],
+      ['partial', makeVerdict('crashed', 'fail')],
+    ]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.failingServices).toEqual([
+      'worker',
+      STRINGS.projects.unknownService,
+      'shown-name',
+    ]);
+    expect(STRINGS.projects.unknownService).toBe('unknown');
+  });
+
+  test('failing service names are sanitized', () => {
+    const containers = [
+      makeContainer('a', 'p-db', 'exited', labels('p', '\x1b[31m db \x1b[0m')),
+    ];
+    const health = new Map([['a', makeVerdict('crashed', 'fail')]]);
+    const summary = summarizeProject(projectOf(containers), health);
+    expect(summary.failingServices).toEqual(['db']);
+  });
+});
+
+describe('flattenProjectRows', () => {
+  const api = makeContainer(
+    'a1',
+    'shop-api-1',
+    'running',
+    labels('shop', 'api')
+  );
+  const db = makeContainer('a2', 'shop-db-1', 'running', labels('shop', 'db'));
+  const web = makeContainer(
+    'b1',
+    'blog-web-1',
+    'running',
+    labels('blog', 'web')
+  );
+  const looseOne = makeContainer('l1', 'scratch-1', 'running', {});
+  const looseTwo = makeContainer('l2', 'scratch-2', 'exited', {});
+
+  const shop = {
+    name: 'shop',
+    workingDir: null,
+    configFiles: [],
+    containers: [api, db],
+  };
+  const blog = {
+    name: 'blog',
+    workingDir: null,
+    configFiles: [],
+    containers: [web],
+  };
+
+  test('produces project, service, separator and loose rows in order', () => {
+    const rows = flattenProjectRows(
+      [shop, blog],
+      [looseOne, looseTwo],
+      new Set()
+    );
+    expect(rows.map((row) => row.kind)).toEqual([
+      'project',
+      'service',
+      'service',
+      'project',
+      'service',
+      'separator',
+      'service',
+      'service',
+    ]);
+    expect(rows[0]).toEqual({
+      kind: 'project',
+      id: 'project:shop',
+      project: shop,
+    });
+    expect(rows[1]).toEqual({
+      kind: 'service',
+      id: 'container:a1',
+      container: api,
+      service: 'api',
+      project: shop,
+      loose: false,
+    });
+    expect(rows[2].id).toBe('container:a2');
+    expect(rows[2].service).toBe('db');
+    expect(rows[3].id).toBe('project:blog');
+    expect(rows[4].service).toBe('web');
+    expect(rows[5]).toEqual({
+      kind: 'separator',
+      id: null,
+      label: STRINGS.projects.loose,
+    });
+    expect(rows[6]).toMatchObject({
+      kind: 'service',
+      id: 'container:l1',
+      service: 'scratch-1',
+      project: null,
+      loose: true,
+    });
+    expect(rows[7].id).toBe('container:l2');
+    expect(rows[7].loose).toBe(true);
+  });
+
+  test('omits service rows for collapsed projects but keeps the project row', () => {
+    const rows = flattenProjectRows([shop, blog], [], new Set(['shop']));
+    expect(rows.map((r) => r.id)).toEqual([
+      'project:shop',
+      'project:blog',
+      'container:b1',
+    ]);
+    expect(rows[0].kind).toBe('project');
+    expect(rows[0].project).toBe(shop);
+  });
+
+  test('omits the loose separator when there are no loose containers', () => {
+    const rows = flattenProjectRows([shop], [], new Set());
+    expect(rows.some((row) => row.kind === 'separator')).toBe(false);
+    expect(rows.map((row) => row.kind)).toEqual([
+      'project',
+      'service',
+      'service',
+    ]);
+  });
+
+  test('ids are stable and unique across repeated calls', () => {
+    const rows = flattenProjectRows([shop, blog], [looseOne], new Set());
+    const again = flattenProjectRows([shop, blog], [looseOne], new Set());
+    expect(rows).toEqual(again);
+    const ids = rows.filter((r) => r.kind !== 'separator').map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    rows
+      .filter((r) => r.kind !== 'separator')
+      .forEach((r) => {
+        expect(r.id).toMatch(/^(project|container):.+/);
+      });
+    expect(rows.find((r) => r.kind === 'separator').id).toBeNull();
+  });
+
+  test('collapsed state works for __proto__ and constructor project names', () => {
+    const protoProject = {
+      name: '__proto__',
+      workingDir: null,
+      configFiles: [],
+      containers: [
+        makeContainer('p1', 'proto-1', 'running', labels('__proto__', 'api')),
+      ],
+    };
+    const ctorProject = {
+      name: 'constructor',
+      workingDir: null,
+      configFiles: [],
+      containers: [
+        makeContainer('c1', 'ctor-1', 'running', labels('constructor', 'api')),
+      ],
+    };
+
+    const protoCollapsed = flattenProjectRows(
+      [protoProject, ctorProject],
+      [],
+      new Set(['__proto__'])
+    );
+    expect(protoCollapsed.map((r) => r.id)).toEqual([
+      'project:__proto__',
+      'project:constructor',
+      'container:c1',
+    ]);
+
+    const ctorCollapsed = flattenProjectRows(
+      [protoProject, ctorProject],
+      [],
+      new Set(['constructor'])
+    );
+    expect(ctorCollapsed.map((r) => r.id)).toEqual([
+      'project:__proto__',
+      'container:p1',
+      'project:constructor',
+    ]);
+  });
+
+  test('handles missing or invalid arguments safely', () => {
+    expect(flattenProjectRows()).toEqual([]);
+    expect(flattenProjectRows(null, [looseOne], new Set())).toEqual([]);
+    expect(flattenProjectRows('nope', [], new Set())).toEqual([]);
+    expect(flattenProjectRows([], undefined, undefined)).toEqual([]);
+    const expanded = flattenProjectRows([shop], 'not-an-array', null);
+    expect(expanded.map((r) => r.id)).toEqual([
+      'project:shop',
+      'container:a1',
+      'container:a2',
+    ]);
+    expect(flattenProjectRows([], [looseOne], {})).toHaveLength(2);
+  });
+
+  test('service names fall back to sanitized container name then unknown', () => {
+    const named = makeContainer(
+      'n1',
+      '  \x1b[31mscratch\x1b[0m  ',
+      'running',
+      {}
+    );
+    const nameless = { id: 'n2', state: 'running', labels: {} };
+    const labeled = makeContainer(
+      'n3',
+      'ignored-name',
+      'running',
+      labels('p', ' api ')
+    );
+    const rows = flattenProjectRows([], [named, nameless, labeled], new Set());
+    expect(
+      rows.filter((r) => r.kind === 'service').map((r) => r.service)
+    ).toEqual(['scratch', STRINGS.projects.unknownService, 'api']);
+  });
+});
+
+describe('serviceNameOf', () => {
+  test('uses the Compose service, then sanitized name, then unknown', () => {
+    expect(
+      serviceNameOf(makeContainer('a', 'p-db', 'running', labels('p', 'db')))
+    ).toBe('db');
+    expect(
+      serviceNameOf(
+        makeContainer('b', '  \x1b[1mmanual\x1b[0m  ', 'running', {})
+      )
+    ).toBe('manual');
+    expect(serviceNameOf({ id: 'c', state: 'running' })).toBe(
+      STRINGS.projects.unknownService
+    );
+  });
+
+  test('is safe for missing or untrusted input', () => {
+    expect(serviceNameOf(null)).toBe(STRINGS.projects.unknownService);
+    expect(serviceNameOf(undefined)).toBe(STRINGS.projects.unknownService);
+    expect(serviceNameOf({})).toBe(STRINGS.projects.unknownService);
+    expect(serviceNameOf({ name: 12, labels: { [LABEL.project]: 'p' } })).toBe(
+      STRINGS.projects.unknownService
+    );
+  });
+});
+
+describe('STRINGS.projects.startNote', () => {
+  test('is a non-empty English notice mentioning YAML', () => {
+    const note = STRINGS.projects.startNote;
+    expect(typeof note).toBe('string');
+    expect(note.trim().length).toBeGreaterThan(0);
+    expect(note).toMatch(/YAML/);
+    expect(note).toMatch(/start/i);
+  });
+});
