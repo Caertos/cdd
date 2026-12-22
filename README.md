@@ -34,8 +34,9 @@ Older release notes are kept in [`CHANGELOG.md`](CHANGELOG.md).
 - 🐳 Live view of all Docker containers with CPU/memory stats
 - 🔄 Auto-refresh every few seconds — always up to date
 - ⌨️ Keyboard-driven actions: start, stop, restart, log streaming, removal
-- 🗂️ Views — Containers, Projects and Images tabs; Projects groups containers by Docker Compose project, and the header and tabs stay visible whatever you open
-- 📦 **Projects** — containers grouped by Docker Compose project, with a status summary, fold/unfold and group actions (`I`, `P`, `R`); Images is still a placeholder
+- 🗂️ Views — Containers, Projects and Images tabs; Projects groups containers by Docker Compose project and finds Compose files in the current folder, and the header and tabs stay visible whatever you open
+- 📦 **Projects** — containers grouped by Docker Compose project, plus Compose files discovered in the current folder and known working dirs; status summary, fold/unfold and group actions (`I`, `P`, `R`); Images is still a placeholder
+- 🐳 **Compose projects** — `U` up, `D` down, `R` restart and `B` rebuild on a project header, always showing the exact command, with volumes preserved, live sanitized output and `Ctrl+C` cancellation; Docker Compose is optional
 - 🎨 **Health verdicts** — running, starting, stopped, crashed, crash-loop, restarting or unhealthy, read from Docker's own data
 - ⚪ Stopped vs crashed — a container you stopped is grey; red is reserved for real failures
 - 🔍 **Explains why it failed** — a panel with the probable cause and the last log lines, unprompted, for every failing container
@@ -82,7 +83,7 @@ Use `↑` / `↓` to navigate containers. The **HUD** at the bottom shows availa
 
 ### Views
 
-Under the header there are three tabs, always visible: **Containers**, **Projects** and **Images**. Projects groups your containers by Docker Compose project; Images is still a placeholder. Every action keeps its key (`C` create, `L` logs…); the container actions also work on projects (see [Projects](#projects)).
+Under the header there are three tabs, always visible: **Containers**, **Projects** and **Images**. Projects groups your containers by Docker Compose project, finds Compose files in the current folder and known working dirs, and can operate them with Docker Compose; Images is still a placeholder. Every action keeps its key (`C` create, `L` logs…); the container actions also work on projects (see [Projects](#projects)).
 
 | Key                | Action                                            |
 | ------------------ | ------------------------------------------------- |
@@ -94,7 +95,10 @@ The creation wizard, the help and the logs open inside the view, with the header
 
 ### Projects
 
-Projects groups containers by Docker Compose project, using the labels Compose writes (`com.docker.compose.project` and `com.docker.compose.service`). Containers without project labels appear under **Loose** at the end. CDD reads labels only: no compose files are read and no `docker compose` command is run.
+Projects has two sources:
+
+- **Projects with containers** — grouped by Docker Compose project from the labels Compose writes (`com.docker.compose.project` and `com.docker.compose.service`). Containers without project labels appear under **Loose** at the end.
+- **Compose files on disk** — discovered only in the directory where CDD was started (`process.cwd()`) and in the known `working_dir`s (from container labels and projects remembered during the session). CDD does not scan the disk or subdirectories. They appear under **In this folder** as `never started` with `compose.yaml · 4 services defined`; when the YAML or a variable is broken, the project is still shown with its Compose error. Discovery runs when you enter the view and after each command, never on the 3-second poll.
 
 Each project header shows its state and how many containers are running:
 
@@ -104,8 +108,9 @@ Each project header shows its state and how many containers are running:
 | `◐` yellow | Partial | Some containers are running, others are not |
 | `●` red | Failing | At least one container is failing; the summary names the failing service(s) |
 | `○` gray | Stopped | None of the containers are running |
+| `◇` gray | Never started | Compose project found on disk with no containers created yet |
 
-The headline reads `3 of 3 running`, `1 of 3 running · db failed` or `stopped`. Services show the Compose service name (`db`) instead of the full container name. Folding a project is kept across refreshes.
+The headline reads `3 of 3 running`, `1 of 3 running · db failed` or `stopped` (`never started` for a disk project). Services show the Compose service name (`db`) instead of the full container name. Folding a project is kept across refreshes.
 
 | Key | Action |
 | --- | ------ |
@@ -113,12 +118,25 @@ The headline reads `3 of 3 running`, `1 of 3 running · db failed` or `stopped`.
 | `Enter` / `→` | Fold or unfold the selected project |
 | `I` | Start stopped containers in the selection |
 | `P` | Stop running containers in the selection |
-| `R` | Restart running containers in the selection |
+| `U` | Up the selected project: `docker compose up -d` |
+| `D` | Down the selected project: `docker compose down` |
+| `R` | Restart the selected project (`docker compose restart`), or the selected container/batch when not on a header |
+| `B` | Rebuild the selected project: `docker compose build --no-cache`, then `docker compose up -d --force-recreate` |
 | `L` | Stream logs for the selected service |
 
-`I`, `P` and `R` act on the whole project when a project header is selected, and on that single container when a service or loose row is selected. Only containers in an actionable state are targeted. The batch runs one container at a time with visible progress; a failure does not stop the rest and the failed containers are named at the end. Only one batch runs at a time.
+`I` and `P` act on the whole project when a project header is selected, and on that single container when a service or loose row is selected. Only containers in an actionable state are targeted. The batch runs one container at a time with visible progress; a failure does not stop the rest and the failed containers are named at the end. Only one batch runs at a time.
 
-Starting containers only starts the existing ones; it does not recreate them from the YAML file.
+`U`, `D`, `R` and `B` act on a project header when CDD can resolve the project to a Compose command. On a service or loose row `R` restarts that container and `U`, `D` and `B` are not offered. Starting containers with `I` only starts the existing ones; it does not recreate them from the YAML file.
+
+**Every Compose action shows the exact command first.** CDD always displays the command it is about to run (both commands for `B`) and waits for `Enter` to run it or `Esc` to cancel. `D` and `B` explicitly state that volumes are preserved and not touched. CDD never uses `-v`, `--volumes`, `--remove-orphans`, `--rmi` or `builder prune`. If `build` in `B` fails or is cancelled, `up` does not run and the containers that were running stay as they were.
+
+**Project identity.** For a project with containers, CDD uses the identity Compose wrote in the labels: the raw `-p` project name, every path in `com.docker.compose.project.config_files` with `-f` in order, `working_dir` as the working directory, and `--env-file` when the `com.docker.compose.project.environment_file` label exists. For a project found on disk, CDD uses Compose's file precedence (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`); if an override exists (`compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`, `docker-compose.override.yaml`), it is loaded automatically as a second `-f`. Custom compose filenames remembered from labels stay available after `down` during the session, and two projects with different `-p` names that share one file remain independent. Labels are untrusted: the project name must be safe and every path absolute and existing; output is sanitized before it reaches the terminal.
+
+**Live output panel.** While a command runs, its output streams live and sanitized (`COMPOSE_ANSI=never`, `COMPOSE_PROGRESS=plain`) into a panel whose buffer is bounded by the same retention limits as the log viewer (`CDD_LOG_BUFFER_BYTES`, `CDD_LOG_MAX_LINES`) and says when earlier lines were dropped. Long errors wrap across rows and keep the useful tail visible; the frame stays within the terminal at 80x24 and 80x15, including the `B` confirmation with long paths. Only one Compose process runs at a time and no batch action runs while it is running. After a command finishes the view refreshes automatically.
+
+**Cancelling and quitting.** `Ctrl+C` (or `Esc`) while a command runs cancels it without closing CDD: CDD sends `SIGTERM` to the whole process group and `SIGKILL` after a grace period, and warns that the project may be left partially up. Quitting with `q`, `SIGTERM` or `SIGHUP` leaves no orphan processes.
+
+**Docker Compose is optional.** If the Compose plugin is not available, or a label project has no accessible compose file, `U`, `D` and `B` are hidden, `R` on the project header keeps the batch container restart, and the view explains why with the install link (`docs.docker.com/compose/install`). Everything else in CDD works unchanged.
 
 ### Container List
 
@@ -329,6 +347,7 @@ Type `exit` or press `Ctrl+D` to leave the shell and return to the CDD dashboard
 
 - Node.js >= 22
 - Docker installed and running (CDD connects to the local Docker socket)
+- Optional: the [Docker Compose plugin](https://docs.docker.com/compose/install) — only needed to operate projects (`U` up, `D` down, `R` restart, `B` rebuild) and to discover Compose files on disk. Without it, the rest of CDD works unchanged and the Compose keys are hidden with an explanation.
 
 ---
 
@@ -391,6 +410,7 @@ A value that is not a positive whole number is ignored. When the ceiling is reac
 
 - **No containers visible?** If Docker is running but no containers appear, you may have none running or created. Press `C` to create one. If Docker is unreachable, CDD now shows a clear error screen with instructions to fix it.
 - **Docker connection error?** CDD will show "Can't reach Docker" with specific steps to resolve it. Press `R` to retry after fixing the issue, wait for the live countdown, or press `Q` to quit.
+- **Compose keys (`U`, `D`, `B`) missing?** CDD needs the Docker Compose plugin for project operations and disk discovery. Install it from `https://docs.docker.com/compose/install`; the rest of CDD keeps working without it.
 - **The panel says "I don't recognise it"?** CDD only explains what its rule catalog recognises, and it would rather admit that than guess. The last lines are right there — press `L` for the full log.
 - **`F` isn't showing?** The key appears only when the diagnosis carries a fix. Most causes are explained but not repairable (an image with no command, a denied volume), and a key that opens a wizard with nothing to change would be noise.
 - **`F` says it couldn't read the container's configuration?** CDD refuses to recreate a container whose environment it could not read, rather than building one with no variables — which would die the same way. Press `C` to create one from scratch.
