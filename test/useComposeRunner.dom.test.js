@@ -216,6 +216,8 @@ process.stderr.write('err-one\\n');
     expect(result.current.exitCode).toBeNull();
     expect(result.current.cancelRequested).toBe(false);
     expect(result.current.linesDropped).toBe(0);
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
     expect(fs.existsSync(fake.logPath)).toBe(false);
     expect(onFinished).not.toHaveBeenCalled();
 
@@ -223,6 +225,8 @@ process.stderr.write('err-one\\n');
       result.current.confirm();
     });
     expect(result.current.status).toBe('running');
+    expect(result.current.currentStepArgs).toEqual(['up', '-d']);
+    expect(result.current.currentStepIndex).toBe(0);
 
     await waitForState(result, 'done');
     expect(result.current.exitCode).toBe(0);
@@ -261,6 +265,8 @@ process.stderr.write('err-one\\n');
     expect(result.current.cwd).toBeNull();
     expect(result.current.cancelRequested).toBe(false);
     expect(result.current.linesDropped).toBe(0);
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
   });
 
   test('cancel from confirming executes nothing and returns to idle', async () => {
@@ -287,6 +293,8 @@ process.stderr.write('err-one\\n');
     expect(result.current.projectName).toBeNull();
     expect(result.current.cwd).toBeNull();
     expect(result.current.cancelRequested).toBe(false);
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
 
     await act(async () => {
       await delay(60);
@@ -419,8 +427,61 @@ setInterval(() => {}, 1000);
     });
   });
 
-  test('rebuild stops after a failed build and never runs up', async () => {
+  test('currentStepArgs tracks each rebuild step and resets on request and dismiss', async () => {
     const fixture = makeFixture();
+    let upStartedFile;
+    installFakeDocker(({ stateDir }) => {
+      upStartedFile = path.join(stateDir, 'up.started');
+      return `
+if (args.includes('build')) {
+  setTimeout(() => { process.stdout.write('build done\\n'); }, 120);
+} else {
+  fs.writeFileSync(${JSON.stringify(upStartedFile)}, 'up');
+  setTimeout(() => { process.stdout.write('up done\\n'); }, 120);
+}
+`;
+    });
+    const { result } = renderHook(() =>
+      useComposeRunner({ killGraceMs: 100 })
+    );
+
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
+
+    act(() => {
+      result.current.request('rebuild', fixture.project);
+    });
+    expect(result.current.status).toBe('confirming');
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
+
+    act(() => {
+      result.current.confirm();
+    });
+    expect(result.current.status).toBe('running');
+    expect(result.current.currentStepArgs).toEqual(['build', '--no-cache']);
+    expect(result.current.currentStepIndex).toBe(0);
+
+    await waitForFile(upStartedFile);
+    await act(async () => {
+      await delay(20);
+    });
+    expect(result.current.currentStepArgs).toEqual([
+      'up',
+      '-d',
+      '--force-recreate',
+    ]);
+    expect(result.current.currentStepIndex).toBe(1);
+
+    await waitForState(result, 'done');
+    act(() => {
+      result.current.dismiss();
+    });
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
+  });
+
+  test('rebuild stops after a failed build and never runs up', async () => {    const fixture = makeFixture();
     const fake = installFakeDocker(`
 if (args.includes('build')) {
   process.stdout.write('build failed here\\n');
@@ -651,6 +712,8 @@ process.stdout.write(out);
     expect(result.current.action).toBe('up');
     expect(result.current.projectName).toBeNull();
     expect(result.current.cwd).toBeNull();
+    expect(result.current.currentStepArgs).toBeNull();
+    expect(result.current.currentStepIndex).toBeNull();
     expect(onFinished).not.toHaveBeenCalled();
 
     await act(async () => {

@@ -85,7 +85,7 @@ export function processPanelRows(terminalRows) {
   return Math.max(1, terminalRows - chromeRows(terminalRows));
 }
 
-// Border(2) + title(1) + hint(1): the help panel without its keys.
+// Border(2) + title(1) + hint(1) + blank(1): the help panel without its keys.
 export const HELP_CHROME_ROWS = 5;
 
 // Fewest rows the help panel is worth drawing in, and list rows kept next to it.

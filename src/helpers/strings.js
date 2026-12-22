@@ -63,6 +63,24 @@ export const STRINGS = {
       cancelled: 'Cancelled — the project may be left partially up.',
       cancelling: 'Cancelling — the project may be left partially up.',
       resultKeys: '[Enter] Back   [Esc] Back',
+      keys: {
+        confirm: {
+          label: 'Run',
+          help: 'Run the Compose command',
+        },
+        cancel: {
+          label: 'Cancel',
+          help: 'Cancel without running anything',
+        },
+        interrupt: {
+          label: 'Cancel',
+          help: 'Cancel the running Compose command',
+        },
+        dismiss: {
+          label: 'Back',
+          help: 'Close the process panel',
+        },
+      },
     },
     batch: {
       progress: (label, done, total, name) =>

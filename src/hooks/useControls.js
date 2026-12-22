@@ -32,6 +32,11 @@ import { useContainerListView } from './useContainerListView.js';
 import { useDiagnostics } from './useDiagnostics.js';
 import { useViewRouter } from './useViewRouter.js';
 import { useProjects } from './useProjects.js';
+import { useComposeRunner } from './useComposeRunner.js';
+import {
+  checkComposeAvailability,
+  resolveComposeTarget,
+} from '../helpers/composeService.js';
 import { serviceNameOf } from '../helpers/projects.js';
 import {
   filterActionable,
@@ -258,13 +263,117 @@ export function useControls(containers = [], overrides = {}) {
   const selection = useContainerSelection(view.visible);
   // Projects derive from the same container list: no Docker request here.
   // Rows without an id (the loose separator) are not selectable.
-  const projectState = useProjects(containers, health);
+  const projectState = useProjects(containers, health, {
+    active: router.view === 'projects',
+  });
   const projectSelectableRows = React.useMemo(
     () => projectState.rows.filter((row) => row && row.id != null),
     [projectState.rows]
   );
   const projectSelection = useContainerSelection(projectSelectableRows);
   const selectedProjectRow = projectSelection.selectedContainer;
+
+  // — Compose availability and validation of the selected project —
+  const selectedProject =
+    selectedProjectRow?.kind === 'project'
+      ? (selectedProjectRow.project ?? null)
+      : null;
+  // Stable identity key: the 3 s container poll recreates project objects
+  // with the same raw fields, and target validation touches the filesystem.
+  const selectedProjectKey = React.useMemo(() => {
+    if (!selectedProject) return '';
+    const text = (value) => (typeof value === 'string' ? value : '');
+    const list = (value) => (Array.isArray(value) ? value.join('\u0000') : '');
+    const file =
+      selectedProject.file && typeof selectedProject.file === 'object'
+        ? selectedProject.file
+        : null;
+    return [
+      text(selectedProject.source),
+      text(selectedProject.identity),
+      text(selectedProject.name),
+      text(selectedProject.projectName),
+      text(selectedProject.workingDir),
+      list(selectedProject.configFiles),
+      list(selectedProject.environmentFiles),
+      file
+        ? text(file.path)
+        : typeof selectedProject.file === 'string'
+          ? selectedProject.file
+          : '',
+      file ? text(file.dir) : '',
+      file ? text(file.projectName) : '',
+    ].join('\u0001');
+  }, [selectedProject]);
+
+  const [composeAvailability, setComposeAvailability] = React.useState({
+    available: null,
+    version: null,
+    kind: null,
+  });
+  const composeAvailabilityRef = React.useRef(composeAvailability);
+  composeAvailabilityRef.current = composeAvailability;
+
+  React.useEffect(() => {
+    if (router.view !== 'projects') return undefined;
+    let cancelled = false;
+    checkComposeAvailability()
+      .then((next) => {
+        if (cancelled || !next || typeof next !== 'object') return;
+        const normalized = {
+          available: next.available === true,
+          version: next.version ?? null,
+          kind: next.kind ?? null,
+        };
+        setComposeAvailability((previous) =>
+          previous.available === normalized.available &&
+          previous.version === normalized.version &&
+          previous.kind === normalized.kind
+            ? previous
+            : normalized
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setComposeAvailability((previous) =>
+          previous.available === false &&
+          previous.version === null &&
+          previous.kind === null
+            ? previous
+            : { available: false, version: null, kind: null }
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [router.view]);
+
+  const composeTarget = React.useMemo(() => {
+    if (!selectedProject) return null;
+    return resolveComposeTarget(selectedProject);
+  }, [selectedProjectKey]);
+
+  const composeUnavailable = composeAvailability.available === false;
+  const projectComposeReady =
+    composeAvailability.available === true && Boolean(composeTarget?.ok);
+  const projectFileUnavailable =
+    selectedProjectRow?.kind === 'project' &&
+    composeAvailability.available === true &&
+    !projectComposeReady;
+  const projectsNoticeLines = composeUnavailable
+    ? 2
+    : projectFileUnavailable
+      ? 1
+      : 0;
+
+  const composeRunner = useComposeRunner({
+    getKind: () => composeAvailabilityRef.current?.kind ?? 'plugin',
+    onFinished: () => {
+      connection?.retry?.();
+      projectState.refreshDiskProjects();
+    },
+  });
+
   const debugLogs = useDebugLogs();
 
   const selectedContainer = selection.selectedContainer;
@@ -407,6 +516,7 @@ export function useControls(containers = [], overrides = {}) {
 
   const exitHandler = useExitHandler({
     onBeforeExit: () => {
+      composeRunner.dispose();
       actions.setMessage('Exiting...');
       actions.setMessageColor('yellow');
       logsViewer.closeLogs();
@@ -450,6 +560,8 @@ export function useControls(containers = [], overrides = {}) {
       projectHasSelection: Boolean(selectedProjectRow),
       projectHasProject: selectedProjectRow?.kind === 'project',
       projectHasService: selectedProjectRow?.kind === 'service',
+      composeStatus: composeRunner.status,
+      projectComposeReady,
     }),
     [
       router.view,
@@ -477,6 +589,8 @@ export function useControls(containers = [], overrides = {}) {
       canStop,
       pendingCleanup,
       updater.status,
+      composeRunner.status,
+      projectComposeReady,
     ]
   );
 
@@ -509,7 +623,7 @@ export function useControls(containers = [], overrides = {}) {
   // One batch at a time; failures never stop the remaining attempts.
   const runProjectBatch = React.useCallback(
     async (actionKey) => {
-      if (projectBatchRef.current) return;
+      if (projectBatchRef.current || composeRunner.status !== 'idle') return;
       const meta = {
         start: {
           label: 'Starting',
@@ -604,7 +718,16 @@ export function useControls(containers = [], overrides = {}) {
         projectBatchRef.current = false;
       }
     },
-    [actions, selectedProjectRow]
+    [actions, selectedProjectRow, composeRunner.status]
+  );
+
+  const requestComposeAction = React.useCallback(
+    (action) => {
+      if (!selectedProject || !projectComposeReady) return;
+      if (projectBatchRef.current) return;
+      composeRunner.request(action, selectedProject);
+    },
+    [selectedProject, projectComposeReady, composeRunner]
   );
 
   // Action handlers for the keymap
@@ -669,6 +792,28 @@ export function useControls(containers = [], overrides = {}) {
           actionVerb: 'restart',
           container: selection.selectedContainer,
         });
+      },
+      'project.compose.up': () => requestComposeAction('up'),
+      'project.compose.down': () => requestComposeAction('down'),
+      'project.compose.restart': () => requestComposeAction('restart'),
+      'project.compose.rebuild': () => requestComposeAction('rebuild'),
+      'process.confirm': () => {
+        if (composeRunner.status === 'confirming') composeRunner.confirm();
+      },
+      'process.cancel': () => {
+        if (composeRunner.status === 'confirming') composeRunner.cancel();
+      },
+      'process.interrupt': () => {
+        if (composeRunner.status === 'running') composeRunner.cancel();
+      },
+      'process.dismiss': () => {
+        if (
+          composeRunner.status === 'done' ||
+          composeRunner.status === 'failed' ||
+          composeRunner.status === 'cancelled'
+        ) {
+          composeRunner.dismiss();
+        }
       },
       'container.logs': () => {
         if (router.view === 'projects') {
@@ -995,6 +1140,8 @@ export function useControls(containers = [], overrides = {}) {
       selectedProjectRow,
       projectState.toggle,
       runProjectBatch,
+      requestComposeAction,
+      composeRunner,
       actions,
       logsViewer,
       startLogsStream,
@@ -1074,6 +1221,21 @@ export function useControls(containers = [], overrides = {}) {
 
   // Single keyboard entry point — declarative keymap dispatch
   useInput((input, key) => {
+    // Ctrl+C never exits while a Compose command is waiting for confirmation
+    // or running: it cancels that process. Outside a Compose panel it keeps
+    // the usual quit path.
+    if (key.ctrl && (input === 'c' || input === 'C')) {
+      if (
+        composeRunner.status === 'confirming' ||
+        composeRunner.status === 'running'
+      ) {
+        composeRunner.cancel();
+      } else {
+        exitHandler.handleExitCommand('q');
+      }
+      return;
+    }
+
     const ctx = getActiveContext(uiState);
 
     // Ink v6 maps \x7f (Backspace on most terminals) to key.delete instead
@@ -1169,6 +1331,13 @@ export function useControls(containers = [], overrides = {}) {
     setActiveView: router.setView,
     projects: projectState,
     selectedProjectRow,
+    composeRunner,
+    compose: composeRunner,
+    composeAvailability,
+    composeUnavailable,
+    projectComposeReady,
+    projectFileUnavailable,
+    projectsNoticeLines,
     // Title source for the help panel: the context underneath it.
     helpContext,
     helpBindings,

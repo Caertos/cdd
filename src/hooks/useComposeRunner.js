@@ -25,6 +25,8 @@ function makeInitialState() {
     cwd: null,
     cancelRequested: false,
     linesDropped: 0,
+    currentStepArgs: null,
+    currentStepIndex: null,
   };
 }
 
@@ -145,12 +147,19 @@ export function useComposeRunner(options = {}) {
       };
 
       try {
-        for (const step of plan.steps) {
+        for (let index = 0; index < plan.steps.length; index += 1) {
+          const step = plan.steps[index];
           if (disposedRef.current || runId !== runIdRef.current) return;
           if (signal.aborted) {
             finishRun('cancelled', null, true);
             return;
           }
+          updateState({
+            currentStepArgs: Array.isArray(step.args)
+              ? step.args.slice()
+              : null,
+            currentStepIndex: index,
+          });
           const killGraceMs =
             typeof killGraceMsRef.current === 'number'
               ? killGraceMsRef.current
@@ -184,7 +193,13 @@ export function useComposeRunner(options = {}) {
         finishRun('failed', null, false);
       }
     },
-    [clearFlushTimer, flushPendingLines, notifyFinished, scheduleFlush]
+    [
+      clearFlushTimer,
+      flushPendingLines,
+      notifyFinished,
+      scheduleFlush,
+      updateState,
+    ]
   );
 
   const request = useCallback(
@@ -220,6 +235,8 @@ export function useComposeRunner(options = {}) {
           cwd: null,
           cancelRequested: false,
           linesDropped: 0,
+          currentStepArgs: null,
+          currentStepIndex: null,
         });
         return;
       }
@@ -253,6 +270,8 @@ export function useComposeRunner(options = {}) {
         cwd,
         cancelRequested: false,
         linesDropped: 0,
+        currentStepArgs: null,
+        currentStepIndex: null,
       });
     },
     [updateState]
@@ -366,6 +385,8 @@ export function useComposeRunner(options = {}) {
     cwd: state.cwd,
     cancelRequested: state.cancelRequested,
     linesDropped: state.linesDropped,
+    currentStepArgs: state.currentStepArgs,
+    currentStepIndex: state.currentStepIndex,
     request,
     confirm,
     cancel,

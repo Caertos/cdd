@@ -1,23 +1,49 @@
 import React from 'react';
-import { Box, Text } from 'ink';
+import * as Ink from 'ink';
 import PropTypes from 'prop-types';
 import { STRINGS } from '../helpers/strings.js';
 import { sanitizeTerminalText } from '../helpers/sanitizeTerminalText.js';
+
+const Box = Ink.Box ?? Ink.default?.Box;
+const Text = Ink.Text ?? Ink.default?.Text;
+const useStdoutHook = Ink.useStdout ?? Ink.default?.useStdout ?? null;
 
 // Default total rows the panel draws, borders included, when the caller does
 // not pass a height.
 export const DEFAULT_PROCESS_PANEL_HEIGHT = 14;
 
+// Width assumed when the terminal cannot be measured (non-TTY run).
+export const DEFAULT_PROCESS_PANEL_WIDTH = 80;
+
 // Eight rows are enough for a bordered panel; below that the borders steal too
 // much of the little vertical space left on a short terminal.
 const BORDERED_MIN_HEIGHT = 8;
 
-// Safe content widths: one terminal row must never wrap into a second. An
-// 80-column frame leaves 80 - 2 (borders) - 2 (paddingX) = 76 cells in the
-// bordered case; 72 keeps a safety margin. The compact layout has no border
-// or padding, so 78 leaves a two-column margin.
-const BORDERED_CONTENT_WIDTH = 72;
-const COMPACT_CONTENT_WIDTH = 78;
+// Columns the rest of the layout consumes: the shell's border(2) + padding(2)
+// in the non-compact layout, the panel's border(2) + paddingX(2) when bordered,
+// and only the shell border(2) in the compact layout with a borderless panel.
+const SHELL_CHROME_COLUMNS = 4;
+const BORDERED_PANEL_CHROME_COLUMNS = 4;
+const COMPACT_PANEL_CHROME_COLUMNS = 2;
+
+/**
+ * Usable content width for the panel: the real terminal width minus the
+ * chrome around the text, never below one column.
+ *
+ * @param {number|undefined} columns - Terminal width
+ * @param {boolean} bordered
+ * @returns {number}
+ */
+function contentWidthFor(columns, bordered) {
+  const total =
+    Number.isFinite(columns) && columns > 0
+      ? Math.floor(columns)
+      : DEFAULT_PROCESS_PANEL_WIDTH;
+  const reserved = bordered
+    ? SHELL_CHROME_COLUMNS + BORDERED_PANEL_CHROME_COLUMNS
+    : COMPACT_PANEL_CHROME_COLUMNS;
+  return Math.max(1, total - reserved);
+}
 
 const ACTION_LABELS = {
   up: 'docker compose up -d',
@@ -248,6 +274,7 @@ function buildRunningRows({
   projectName,
   linesDropped,
   cancelRequested,
+  currentStepArgs,
   width,
   budget,
 }) {
@@ -258,7 +285,13 @@ function buildRunningRows({
     Object.prototype.hasOwnProperty.call(ACTION_LABELS, action)
       ? ACTION_LABELS[action]
       : null;
-  const label = actionLabel ?? commands[0] ?? '';
+  const stepArgs =
+    Array.isArray(currentStepArgs) && currentStepArgs.length > 0
+      ? currentStepArgs.filter((arg) => typeof arg === 'string')
+      : [];
+  const stepLabel =
+    stepArgs.length > 0 ? `docker compose ${stepArgs.join(' ')}` : null;
+  const label = stepLabel ?? actionLabel ?? commands[0] ?? '';
   const name = safeText(projectName);
   const titleText =
     label && name ? compose.panelTitle(label, name) : label || name || '';
@@ -340,11 +373,18 @@ function buildResultRows({ lines, status, exitCode, width, budget }) {
     color = 'yellow';
   }
 
-  const safeLines = (Array.isArray(lines) ? lines : []).map((line) =>
-    fitRow(safeText(line), width)
-  );
+  // Finished output is wrapped across rows instead of truncated from the
+  // right: the useful reason of a Docker error is at the end of the line. The
+  // height budget counts rendered rows and keeps the tail.
+  const renderedLines = [];
+  for (const line of Array.isArray(lines) ? lines : []) {
+    for (const chunk of wrapCommand(safeText(line), width)) {
+      renderedLines.push(chunk);
+    }
+  }
   const lineCapacity = Math.max(0, budget - 2);
-  const visibleLines = lineCapacity <= 0 ? [] : safeLines.slice(-lineCapacity);
+  const visibleLines =
+    lineCapacity <= 0 ? [] : renderedLines.slice(-lineCapacity);
 
   const rows = [
     {
@@ -388,6 +428,8 @@ export function layoutProcessPanel({
   subjectCount,
   cancelRequested = false,
   linesDropped = 0,
+  currentStepArgs = null,
+  columns,
   height = DEFAULT_PROCESS_PANEL_HEIGHT,
 } = {}) {
   if (!status || status === 'idle') return null;
@@ -406,7 +448,7 @@ export function layoutProcessPanel({
     : DEFAULT_PROCESS_PANEL_HEIGHT;
   const bordered = totalHeight >= BORDERED_MIN_HEIGHT;
   const budget = bordered ? Math.max(1, totalHeight - 2) : totalHeight;
-  const width = bordered ? BORDERED_CONTENT_WIDTH : COMPACT_CONTENT_WIDTH;
+  const width = contentWidthFor(columns, bordered);
   const commandList = sanitizeCommands(command, commands);
 
   let rows;
@@ -427,6 +469,7 @@ export function layoutProcessPanel({
       projectName,
       linesDropped,
       cancelRequested,
+      currentStepArgs,
       width,
       budget,
     });
@@ -475,7 +518,10 @@ function borderColorFor(status) {
  * @returns {JSX.Element|null}
  */
 export function ProcessOutputPanel(props) {
-  const layout = layoutProcessPanel(props);
+  const stdoutResult = useStdoutHook ? useStdoutHook() : null;
+  const realColumns =
+    props.columns ?? stdoutResult?.stdout?.columns ?? undefined;
+  const layout = layoutProcessPanel({ ...props, columns: realColumns });
   if (!layout) return null;
   const { bordered, rows } = layout;
 
@@ -524,6 +570,8 @@ ProcessOutputPanel.propTypes = {
   subjectCount: PropTypes.number,
   cancelRequested: PropTypes.bool,
   linesDropped: PropTypes.number,
+  currentStepArgs: PropTypes.arrayOf(PropTypes.string),
+  columns: PropTypes.number,
   height: PropTypes.number,
 };
 

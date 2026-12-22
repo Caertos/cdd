@@ -259,6 +259,49 @@ describe('ProcessOutputPanel — running', () => {
     expect(text).not.toContain('evil.example');
     expectNoControlBytes(text);
   });
+
+  test('running title follows the actual rebuild step from currentStepArgs', () => {
+    const commands = [
+      'docker compose build --no-cache',
+      'docker compose up -d --force-recreate',
+    ];
+    const first = render(
+      <ProcessOutputPanel
+        commands={commands}
+        command={commands.join('\n')}
+        lines={[]}
+        status="running"
+        exitCode={null}
+        action="rebuild"
+        projectName="blog"
+        currentStepArgs={['build', '--no-cache']}
+      />
+    );
+    expect(first.container.textContent).toContain(
+      compose.panelTitle('docker compose build --no-cache', 'blog')
+    );
+    first.unmount();
+
+    const second = render(
+      <ProcessOutputPanel
+        commands={commands}
+        command={commands.join('\n')}
+        lines={['ok']}
+        status="running"
+        exitCode={null}
+        action="rebuild"
+        projectName="blog"
+        currentStepArgs={['up', '-d', '--force-recreate']}
+      />
+    );
+    const text = second.container.textContent;
+    expect(text).toContain(
+      compose.panelTitle('docker compose up -d --force-recreate', 'blog')
+    );
+    expect(text).not.toContain(
+      compose.panelTitle('docker compose build --no-cache', 'blog')
+    );
+  });
 });
 
 describe('ProcessOutputPanel — results', () => {
@@ -489,7 +532,7 @@ describe('ProcessOutputPanel — height ceiling', () => {
     expectFits(container, 11);
   });
 
-  test('a very long error line stays on one row and is truncated with an ellipsis', () => {
+  test('a very long error line wraps across rows instead of truncating from the right', () => {
     const longError = `Error: ${'E'.repeat(400)}`;
     const { container } = render(
       <ProcessOutputPanel
@@ -497,14 +540,71 @@ describe('ProcessOutputPanel — height ceiling', () => {
         lines={[longError]}
         status="failed"
         exitCode={1}
+        columns={80}
         height={11}
       />
     );
     const rows = expectFits(container, 11);
-    const errorRow = rows.find((row) => row.textContent.startsWith('Error:'));
-    expect(errorRow).toBeTruthy();
-    expect(errorRow.textContent.endsWith('…')).toBe(true);
-    expect(Array.from(errorRow.textContent).length).toBeLessThanOrEqual(72);
+    const outputRows = rows.slice(1, rows.length - 1);
+    expect(outputRows.length).toBeGreaterThan(1);
+    expect(outputRows.map((row) => row.textContent).join('')).toBe(longError);
+    expect(container.textContent).not.toContain('…');
+  });
+
+  test.each([11, 5])(
+    'Docker networking error keeps its reason visible at height %i',
+    (height) => {
+      const dockerError =
+        'Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint cddt-nuevo-web-1 (hash largo): Bind for 0.0.0.0:18090 failed: port is already allocated';
+      const { container } = render(
+        <ProcessOutputPanel
+          command="docker compose up -d"
+          lines={[dockerError]}
+          status="failed"
+          exitCode={1}
+          columns={80}
+          height={height}
+        />
+      );
+      const text = container.textContent;
+      expect(text).toContain(dockerError);
+      expect(text).toContain('port is already allocated');
+      expectFits(container, height);
+    }
+  );
+
+  test('columns=120 uses the wider terminal width instead of wrapping at 72', () => {
+    const line = `Error: ${'E'.repeat(100)}`;
+    const wide = render(
+      <ProcessOutputPanel
+        command="docker compose up -d"
+        lines={[line]}
+        status="failed"
+        exitCode={1}
+        columns={120}
+        height={11}
+      />
+    );
+    const wideRows = expectFits(wide.container, 11);
+    const wideOutput = wideRows.slice(1, wideRows.length - 1);
+    expect(wideOutput).toHaveLength(1);
+    expect(wideOutput[0].textContent).toBe(line);
+    wide.unmount();
+
+    const narrow = render(
+      <ProcessOutputPanel
+        command="docker compose up -d"
+        lines={[line]}
+        status="failed"
+        exitCode={1}
+        columns={80}
+        height={11}
+      />
+    );
+    const narrowRows = expectFits(narrow.container, 11);
+    const narrowOutput = narrowRows.slice(1, narrowRows.length - 1);
+    expect(narrowOutput.length).toBeGreaterThan(1);
+    expect(narrowOutput.map((row) => row.textContent).join('')).toBe(line);
   });
 
   test('height 5 and 11 never leak control bytes even with hostile input', () => {

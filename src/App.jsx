@@ -23,6 +23,7 @@ import {
   logViewLines,
   helpPanelRows,
   chromeRows,
+  processPanelRows,
   MIN_LIST_ROWS_WITH_DIAGNOSIS,
   HELP_CHROME_ROWS,
   COMPACT_ROWS,
@@ -110,13 +111,20 @@ export default function App({ rows }) {
   const showHelpPanel = controls.showHelp && !controls.creatingContainer;
   const showLogsPanel = controls.showLogs && !showHelpPanel;
   const isProjectsView = controls.activeView === 'projects';
+  const composeRunner = controls.composeRunner ?? controls.compose ?? null;
+  const processActive = Boolean(
+    composeRunner && composeRunner.status && composeRunner.status !== 'idle'
+  );
+  const noticeRows = Number.isFinite(controls.projectsNoticeLines)
+    ? controls.projectsNoticeLines
+    : 0;
   const layout = {
     showDebug: controls.showDebugLogs,
     isFiltering: controls.view.isFiltering,
     isStale: connection.isStale,
     hasMessage: Boolean(controls.message),
     compact,
-    extraRows: isProjectsView ? 1 : 0,
+    extraRows: isProjectsView && !processActive ? 1 + noticeRows : 0,
   };
   const helpRows = showHelpPanel
     ? helpPanelRows(
@@ -213,6 +221,7 @@ export default function App({ rows }) {
         showLogsPanel={showLogsPanel}
         helpRows={helpRows}
         logLines={logLines}
+        processRows={processPanelRows(terminalRows)}
       />
     );
   } else if (controls.activeView === 'images') {
