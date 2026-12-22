@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [5.2.0] - 2026-12-22
 
 The Projects view is real now. Containers created by Docker Compose are grouped under their project, with a summary of the whole project and the existing actions applied to the group. Images remains a placeholder.
 
@@ -27,6 +27,11 @@ The Projects view can now also operate Compose projects. Docker Compose becomes 
 ### Fixed
 - **Project batch messages stay on one row and use Compose service names.** Failure messages list at most three services plus `+N more`, keeping only the first failure's short Docker reason, and progress messages also use the service names. (TASK-13)
 - **The log viewer title stays pinned to the container whose logs were opened**, even when that container disappears on refresh and the selection moves, in both Containers and Projects. (TASK-13)
+- **The key hints no longer break in narrow terminals.** They are cut cleanly with `? more` instead of losing brackets at 80 columns.
+
+### Security
+- **`es-toolkit` (pulled in by `ink`) updated to 1.54.0** for a code injection advisory in its `template` helper. (GHSA-mc5p-3gj7-h877)
+- **Building CDD from source now needs pnpm 12.10 or newer**, because older 12.x versions have a path traversal advisory. It does not affect the published package. (GHSA-jg5c-8mvg-5wph)
 
 ## [5.0.0] - 2026-11-05
 

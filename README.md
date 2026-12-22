@@ -13,15 +13,17 @@
 
 ---
 
-## 🎉 What's new in v5.0
+## 🎉 What's new in v5.2
 
-**The interface is organised in views, inside a frame that never goes away.**
+**The Projects tab is real: see your Docker Compose projects and operate them.**
 
-- **Three tabs under the header:** Containers, Projects and Images. `Tab` / `Shift+Tab` move between them and `1`, `2`, `3` jump straight to one. v5.0 introduced the frame and the tabs; Projects is now a real view (see [Projects](#projects)) and Images remains a placeholder.
-- **Nothing replaces the screen any more.** The creation wizard and the logs open inside the view, with the header, the tabs and the key hints still on screen.
-- **Each view keeps its state.** Go to another tab and come back: the selection, the filter and the sort order are as you left them.
-- **Your keys are the same.** Every action keeps its key and acts in Containers; see [Views](#views).
-- **Small terminals still work.** Under 20 rows the footer and the margin go away, and the header, tabs and keys stay.
+- **Containers grouped by project.** Each project shows how many of its services are running and names the ones that failed. `Enter` folds it, and `I`, `P`, `R` act on the whole group.
+- **Compose without leaving CDD.** On a project, `U` brings it up, `D` takes it down, `R` restarts it and `B` rebuilds it from scratch without cache.
+- **You see the exact command first.** Nothing runs until you press `Enter`, the output streams live, and `Ctrl+C` cancels it without closing CDD.
+- **Your data stays.** `D` and `B` never touch volumes.
+- **Projects you never started show up too.** Open CDD in a folder with a Compose file and it appears under **In this folder**, ready for `U`.
+
+Docker Compose is optional: without it those keys are hidden and the rest works the same. See [Projects](#projects).
 
 **Requires Node 22 or newer** (`ink` 8 and `chalk` 6 need it).
 

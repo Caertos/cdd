@@ -13,15 +13,17 @@
 
 ---
 
-## 🎉 Novedades en v5.0
+## 🎉 Novedades en v5.2
 
-**La interfaz se organiza en vistas, dentro de un marco que nunca desaparece.**
+**La pestaña Proyectos ya es real: mira tus proyectos de Docker Compose y manéjalos.**
 
-- **Tres pestañas bajo la cabecera:** Contenedores, Proyectos e Imágenes. `Tab` / `Shift+Tab` cambian entre ellas y `1`, `2`, `3` van directo a una. La v5.0 introdujo el marco y las pestañas; Proyectos ya es una vista real (ver [Proyectos](#proyectos)) e Imágenes sigue siendo un marcador.
-- **Nada reemplaza ya la pantalla.** El asistente de creación y los logs se abren dentro de la vista, con la cabecera, las pestañas y las teclas a la vista.
-- **Cada vista conserva su estado.** Cambia de pestaña y vuelve: la selección, el filtro y el orden siguen como los dejaste.
-- **Tus teclas son las mismas.** Cada acción conserva su tecla y actúa en Contenedores; ver [Vistas](#vistas).
-- **Los terminales pequeños siguen funcionando.** Con menos de 20 filas desaparecen el pie y el margen, y se conservan la cabecera, las pestañas y las teclas.
+- **Contenedores agrupados por proyecto.** Cada proyecto dice cuántos de sus servicios están en marcha y nombra los que fallaron. `Enter` lo pliega, y `I`, `P`, `R` actúan sobre todo el grupo.
+- **Compose sin salir de CDD.** Sobre un proyecto, `U` lo levanta, `D` lo baja, `R` lo reinicia y `B` lo reconstruye desde cero, sin caché.
+- **Antes ves el comando exacto.** No se ejecuta nada hasta que pulsas `Enter`, la salida se ve en vivo y `Ctrl+C` lo cancela sin cerrar CDD.
+- **Tus datos se quedan.** `D` y `B` nunca tocan los volúmenes.
+- **También salen los proyectos que nunca levantaste.** Abre CDD en una carpeta con un archivo de Compose y aparece en **In this folder**, listo para `U`.
+
+Docker Compose es opcional: sin él esas teclas no aparecen y lo demás funciona igual. Ver [Proyectos](#proyectos).
 
 **Requiere Node 22 o superior** (`ink` 8 y `chalk` 6 lo necesitan).
 
