@@ -5,6 +5,8 @@
  * @module keymap
  */
 
+import { STRINGS } from './strings.js';
+
 /**
  * Context identifiers. In each instant CDD is in exactly one context.
  * @typedef {'list'|'projects'|'images'|'filter'|'wizard'|'wizard-list'|'wizard-discard'|'wizard-review'|'logs'|'logs-search'|'confirm'|'help'|'debug'|'confirm-quit'|'confirm-update'|'disconnected'} ContextId
@@ -217,15 +219,72 @@ export const KEYMAP = {
     VIEW_PREV_BINDING,
     VIEW_GOTO_BINDING,
   ],
-  // The projects and images views have no list keys yet: only the global
-  // view-switching, quit and help bindings apply there.
+  // The projects view: project-level actions in HUD-priority order. The
+  // containers view keeps its own list context; keys here resolve only when
+  // the project selection supports them.
   projects: [
+    {
+      id: 'container.start',
+      keys: ['i'],
+      label: STRINGS.projects.bindings.start.label,
+      help: STRINGS.projects.bindings.start.help,
+      priority: 90,
+      when: (s) => Boolean(s.projectHasSelection),
+    },
+    {
+      id: 'container.stop',
+      keys: ['p'],
+      label: STRINGS.projects.bindings.stop.label,
+      help: STRINGS.projects.bindings.stop.help,
+      priority: 85,
+      when: (s) => Boolean(s.projectHasSelection),
+    },
+    {
+      id: 'container.restart',
+      keys: ['r'],
+      label: STRINGS.projects.bindings.restart.label,
+      help: STRINGS.projects.bindings.restart.help,
+      priority: 80,
+      when: (s) => Boolean(s.projectHasSelection),
+    },
+    {
+      id: 'project.toggle',
+      keys: ['enter', 'right'],
+      label: STRINGS.projects.bindings.toggle.label,
+      help: STRINGS.projects.bindings.toggle.help,
+      priority: 70,
+      when: (s) => Boolean(s.projectHasProject),
+    },
+    {
+      id: 'container.logs',
+      keys: ['l'],
+      label: STRINGS.projects.bindings.logs.label,
+      help: STRINGS.projects.bindings.logs.help,
+      priority: 45,
+      when: (s) => Boolean(s.projectHasService),
+    },
+    {
+      id: 'nav.up',
+      keys: ['up'],
+      label: 'Previous',
+      help: 'Move selection up',
+      priority: 40,
+    },
+    {
+      id: 'nav.down',
+      keys: ['down'],
+      label: 'Next',
+      help: 'Move selection down',
+      priority: 40,
+    },
     VIEW_NEXT_BINDING,
     VIEW_PREV_BINDING,
     VIEW_GOTO_BINDING,
     APP_QUIT_BINDING,
     APP_HELP_BINDING,
   ],
+  // The images view has no list keys yet: only the global view-switching,
+  // quit and help bindings apply there.
   images: [
     VIEW_NEXT_BINDING,
     VIEW_PREV_BINDING,

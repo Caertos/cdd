@@ -2624,7 +2624,7 @@ describe('useControls — switching views (TASK-12)', () => {
     expect(expose.current.selected).toBe(1);
   });
 
-  test('list keys do nothing on the projects view', async () => {
+  test('list-only keys do nothing on the projects view while l opens logs for a loose service', async () => {
     const expose = await mount();
 
     act(() => {
@@ -2640,7 +2640,7 @@ describe('useControls — switching views (TASK-12)', () => {
     act(() => {
       triggerInput('l', {});
     });
-    expect(expose.current.showLogs).toBe(false);
+    expect(expose.current.showLogs).toBe(true);
   });
 
   test('help is global', async () => {

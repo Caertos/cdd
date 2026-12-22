@@ -592,3 +592,44 @@ describe('logs.earlier — Ctrl+U loads earlier lines (TASK-11)', () => {
   });
 });
 
+describe('projects view bindings (TASK-13)', () => {
+  const all = {
+    projectHasSelection: true,
+    projectHasProject: true,
+    projectHasService: true,
+  };
+
+  test('project.toggle resolves from Enter and right and has a handler', () => {
+    expect(resolveKey('projects', '\r', {}, all).id).toBe('project.toggle');
+    expect(resolveKey('projects', '', { rightArrow: true }, all).id).toBe(
+      'project.toggle'
+    );
+    const source = fs.readFileSync(
+      path.resolve('src/hooks/useControls.js'),
+      'utf8'
+    );
+    expect(source).toContain("'project.toggle':");
+  });
+
+  test('projects bindings use the HUD priority order', () => {
+    const priorities = Object.fromEntries(
+      KEYMAP.projects.map((b) => [b.id, b.priority])
+    );
+    expect(priorities).toMatchObject({
+      'container.start': 90,
+      'container.stop': 85,
+      'container.restart': 80,
+      'project.toggle': 70,
+      'container.logs': 45,
+      'nav.up': 40,
+      'nav.down': 40,
+    });
+  });
+
+  test('projects binding labels and help carry no task numbers', () => {
+    for (const b of KEYMAP.projects) {
+      expect(String(b.label)).not.toMatch(/TASK-\d+/i);
+      expect(String(b.help)).not.toMatch(/TASK-\d+/i);
+    }
+  });
+});

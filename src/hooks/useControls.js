@@ -31,6 +31,12 @@ import { STRINGS } from '../helpers/strings.js';
 import { useContainerListView } from './useContainerListView.js';
 import { useDiagnostics } from './useDiagnostics.js';
 import { useViewRouter } from './useViewRouter.js';
+import { useProjects } from './useProjects.js';
+import {
+  filterActionable,
+  applyToContainers,
+} from '../helpers/batchActions.js';
+import { sanitizeTerminalText } from '../helpers/sanitizeTerminalText.js';
 import {
   getActiveContext,
   getBindings,
@@ -174,6 +180,8 @@ export function useControls(containers = [], overrides = {}) {
   // True while a fix is being prepared, so a second F cannot interleave.
   const fixInFlightRef = React.useRef(false);
   const lastCreationRef = React.useRef(null);
+  // True while a project batch is running: only one batch at a time.
+  const projectBatchRef = React.useRef(false);
 
   // — Modular hooks —
   // No props to pass: the hook stopped reading `containers` when the callers
@@ -247,6 +255,15 @@ export function useControls(containers = [], overrides = {}) {
   // anchored to the container id, not the slot.
   const view = useContainerListView(containers, { health });
   const selection = useContainerSelection(view.visible);
+  // Projects derive from the same container list: no Docker request here.
+  // Rows without an id (the loose separator) are not selectable.
+  const projectState = useProjects(containers, health);
+  const projectSelectableRows = React.useMemo(
+    () => projectState.rows.filter((row) => row && row.id != null),
+    [projectState.rows]
+  );
+  const projectSelection = useContainerSelection(projectSelectableRows);
+  const selectedProjectRow = projectSelection.selectedContainer;
   const debugLogs = useDebugLogs();
 
   const selectedContainer = selection.selectedContainer;
@@ -429,9 +446,13 @@ export function useControls(containers = [], overrides = {}) {
       updateStatus: updater.status,
       updateConfirming: updater.status === 'confirming',
       view: router.view,
+      projectHasSelection: Boolean(selectedProjectRow),
+      projectHasProject: selectedProjectRow?.kind === 'project',
+      projectHasService: selectedProjectRow?.kind === 'service',
     }),
     [
       router.view,
+      selectedProjectRow,
       eraseConfirmation.confirmErase,
       discardConfirmation.active,
       quitConfirmation.active,
@@ -482,11 +503,111 @@ export function useControls(containers = [], overrides = {}) {
       ]
     : [];
 
+  // Apply one of the project actions (start/stop/restart) to the selected
+  // project's actionable containers, or to the selected service container.
+  // One batch at a time; failures never stop the remaining attempts.
+  const runProjectBatch = React.useCallback(
+    async (actionKey) => {
+      if (projectBatchRef.current) return;
+      const meta = {
+        start: {
+          label: 'Starting',
+          doneLabel: 'Started',
+          verb: 'start',
+          runner: (id) => actions.startContainer(id),
+        },
+        stop: {
+          label: 'Stopping',
+          doneLabel: 'Stopped',
+          verb: 'stop',
+          runner: (id) => actions.stopContainer(id),
+        },
+        restart: {
+          label: 'Restarting',
+          doneLabel: 'Restarted',
+          verb: 'restart',
+          runner: (id) => actions.restartContainer(id),
+        },
+      }[actionKey];
+      if (!meta) return;
+
+      const row = selectedProjectRow;
+      let candidates = [];
+      if (row?.kind === 'project') {
+        candidates = row.project?.containers ?? [];
+      } else if (row?.kind === 'service' && row.container) {
+        candidates = [row.container];
+      }
+      const actionable = filterActionable(candidates, actionKey);
+      if (actionable.length === 0) {
+        actions.setTimedMessage(
+          STRINGS.projects.batch.nothing(meta.verb),
+          'yellow'
+        );
+        return;
+      }
+
+      projectBatchRef.current = true;
+      try {
+        const result = await applyToContainers(actionable, meta.runner, {
+          onProgress: (done, total, current) => {
+            actions.setTimedMessage(
+              STRINGS.projects.batch.progress(
+                meta.label,
+                done + 1,
+                total,
+                sanitizeTerminalText(current) || STRINGS.projects.unknownService
+              ),
+              'yellow',
+              60000
+            );
+          },
+        });
+        const ok = result.ok.length;
+        if (result.failed.length > 0) {
+          const names = result.failed
+            .map(
+              (failure) =>
+                sanitizeTerminalText(failure.name) ||
+                STRINGS.projects.unknownService
+            )
+            .join(', ');
+          actions.setTimedMessage(
+            STRINGS.projects.batch.completedWithFailures(
+              meta.doneLabel,
+              ok,
+              actionable.length,
+              names
+            ),
+            'red',
+            6000
+          );
+        } else {
+          actions.setTimedMessage(
+            STRINGS.projects.batch.completed(
+              meta.doneLabel,
+              ok,
+              actionable.length
+            ),
+            'green'
+          );
+        }
+      } finally {
+        projectBatchRef.current = false;
+      }
+    },
+    [actions, selectedProjectRow]
+  );
+
   // Action handlers for the keymap
   const handlers = React.useMemo(
     () => ({
       // List context
       'container.start': () => {
+        if (router.view === 'projects') {
+          runProjectBatch('start');
+          return;
+        }
         const container = selection.selectedContainer;
         if (!container) return;
         actions.handleAction({
@@ -500,6 +621,10 @@ export function useControls(containers = [], overrides = {}) {
         });
       },
       'container.stop': () => {
+        if (router.view === 'projects') {
+          runProjectBatch('stop');
+          return;
+        }
         const container = selection.selectedContainer;
         if (!container) return;
         actions.handleAction({
@@ -524,6 +649,10 @@ export function useControls(containers = [], overrides = {}) {
         });
       },
       'container.restart': () => {
+        if (router.view === 'projects') {
+          runProjectBatch('restart');
+          return;
+        }
         const container = selection.selectedContainer;
         if (!container) return;
         actions.handleAction({
@@ -534,11 +663,30 @@ export function useControls(containers = [], overrides = {}) {
         });
       },
       'container.logs': () => {
+        if (router.view === 'projects') {
+          const container =
+            selectedProjectRow?.kind === 'service'
+              ? selectedProjectRow.container
+              : null;
+          if (!container) return;
+          const { tail, reachedStart } = initialLogRequest(container.state);
+          logsViewer.openLogs({ reachedStart, containerId: container.id });
+          startLogsStream(container.id, tail);
+          return;
+        }
         const container = selection.selectedContainer;
         if (!container) return;
         const { tail, reachedStart } = initialLogRequest(container.state);
         logsViewer.openLogs({ reachedStart, containerId: container.id });
         startLogsStream(container.id, tail);
+      },
+      'project.toggle': () => {
+        if (
+          selectedProjectRow?.kind === 'project' &&
+          selectedProjectRow.project
+        ) {
+          projectState.toggle(selectedProjectRow.project.name);
+        }
       },
       'container.shell': () => {
         const container = selection.selectedContainer;
@@ -658,8 +806,14 @@ export function useControls(containers = [], overrides = {}) {
           'gray'
         );
       },
-      'nav.up': () => selection.move(-1),
-      'nav.down': () => selection.move(1),
+      'nav.up': () =>
+        router.view === 'projects'
+          ? projectSelection.move(-1)
+          : selection.move(-1),
+      'nav.down': () =>
+        router.view === 'projects'
+          ? projectSelection.move(1)
+          : selection.move(1),
       'debug.toggle': () => debugLogs.setShowDebugLogs((prev) => !prev),
       'app.search': () => view.openFilter(),
       'sort.cycle': () => view.cycleSort(),
@@ -820,6 +974,11 @@ export function useControls(containers = [], overrides = {}) {
       view,
       selection.selectedContainer,
       selection.move,
+      router.view,
+      projectSelection.move,
+      selectedProjectRow,
+      projectState.toggle,
+      runProjectBatch,
       actions,
       logsViewer,
       startLogsStream,
@@ -991,6 +1150,8 @@ export function useControls(containers = [], overrides = {}) {
     activeView: router.view,
     views: router.views,
     setActiveView: router.setView,
+    projects: projectState,
+    selectedProjectRow,
     // Title source for the help panel: the context underneath it.
     helpContext,
     helpBindings,

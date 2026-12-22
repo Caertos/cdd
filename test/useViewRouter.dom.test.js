@@ -17,7 +17,7 @@ describe('useViewRouter', () => {
     expect(result.current.views.map((v) => v.shortcut)).toEqual([1, 2, 3]);
     expect(result.current.views.map((v) => v.enabled)).toEqual([
       true,
-      false,
+      true,
       false,
     ]);
     for (const v of result.current.views) {
@@ -49,14 +49,15 @@ describe('useViewRouter', () => {
     expect(result.current.view).toBe('projects');
   });
 
-  test('disabled views are reachable', () => {
+  test('the disabled images view is still reachable', () => {
     const { result } = renderHook(() => useViewRouter());
 
     act(() => result.current.nextView());
+    act(() => result.current.nextView());
 
-    expect(result.current.view).toBe('projects');
-    expect(result.current.views.find((v) => v.id === 'projects').enabled).toBe(
-      false,
+    expect(result.current.view).toBe('images');
+    expect(result.current.views.find((v) => v.id === 'images').enabled).toBe(
+      false
     );
   });
 
