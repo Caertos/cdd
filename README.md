@@ -17,7 +17,7 @@
 
 **The interface is organised in views, inside a frame that never goes away.**
 
-- **Three tabs under the header:** Containers, Projects and Images. `Tab` / `Shift+Tab` move between them and `1`, `2`, `3` jump straight to one. Projects and Images are placeholders for now.
+- **Three tabs under the header:** Containers, Projects and Images. `Tab` / `Shift+Tab` move between them and `1`, `2`, `3` jump straight to one. v5.0 introduced the frame and the tabs; Projects is now a real view (see [Projects](#projects)) and Images remains a placeholder.
 - **Nothing replaces the screen any more.** The creation wizard and the logs open inside the view, with the header, the tabs and the key hints still on screen.
 - **Each view keeps its state.** Go to another tab and come back: the selection, the filter and the sort order are as you left them.
 - **Your keys are the same.** Every action keeps its key and acts in Containers; see [Views](#views).
@@ -34,7 +34,8 @@ Older release notes are kept in [`CHANGELOG.md`](CHANGELOG.md).
 - 🐳 Live view of all Docker containers with CPU/memory stats
 - 🔄 Auto-refresh every few seconds — always up to date
 - ⌨️ Keyboard-driven actions: start, stop, restart, log streaming, removal
-- 🗂️ Views — Containers, Projects and Images tabs; the header and tabs stay visible whatever you open
+- 🗂️ Views — Containers, Projects and Images tabs; Projects groups containers by Docker Compose project, and the header and tabs stay visible whatever you open
+- 📦 **Projects** — containers grouped by Docker Compose project, with a status summary, fold/unfold and group actions (`I`, `P`, `R`); Images is still a placeholder
 - 🎨 **Health verdicts** — running, starting, stopped, crashed, crash-loop, restarting or unhealthy, read from Docker's own data
 - ⚪ Stopped vs crashed — a container you stopped is grey; red is reserved for real failures
 - 🔍 **Explains why it failed** — a panel with the probable cause and the last log lines, unprompted, for every failing container
@@ -81,7 +82,7 @@ Use `↑` / `↓` to navigate containers. The **HUD** at the bottom shows availa
 
 ### Views
 
-Under the header there are three tabs, always visible: **Containers**, **Projects** and **Images**. Projects and Images are placeholders for now and arrive in upcoming versions. Every action keeps its key (`C` create, `L` logs…) and only acts in Containers.
+Under the header there are three tabs, always visible: **Containers**, **Projects** and **Images**. Projects groups your containers by Docker Compose project; Images is still a placeholder. Every action keeps its key (`C` create, `L` logs…); the container actions also work on projects (see [Projects](#projects)).
 
 | Key                | Action                                            |
 | ------------------ | ------------------------------------------------- |
@@ -90,6 +91,34 @@ Under the header there are three tabs, always visible: **Containers**, **Project
 | `?` `Q`            | Help and quit, in every view                      |
 
 The creation wizard, the help and the logs open inside the view, with the header and tabs still on screen (`Tab` inside the wizard still searches Docker Hub or inserts an env var; it does not switch views). On a terminal under 20 rows the footer and inner margin are dropped; the header, tabs and key hints stay. Going to another view and coming back keeps the selection, the filter and the sort order as you left them.
+
+### Projects
+
+Projects groups containers by Docker Compose project, using the labels Compose writes (`com.docker.compose.project` and `com.docker.compose.service`). Containers without project labels appear under **Loose** at the end. CDD reads labels only: no compose files are read and no `docker compose` command is run.
+
+Each project header shows its state and how many containers are running:
+
+| Symbol | State | Meaning |
+| ------ | ----- | ------- |
+| `●` green | Up | Every container is running |
+| `◐` yellow | Partial | Some containers are running, others are not |
+| `●` red | Failing | At least one container is failing; the summary names the failing service(s) |
+| `○` gray | Stopped | None of the containers are running |
+
+The headline reads `3 of 3 running`, `1 of 3 running · db failed` or `stopped`. Services show the Compose service name (`db`) instead of the full container name. Folding a project is kept across refreshes.
+
+| Key | Action |
+| --- | ------ |
+| `↑` / `↓` | Navigate project headers and service rows as one list |
+| `Enter` / `→` | Fold or unfold the selected project |
+| `I` | Start stopped containers in the selection |
+| `P` | Stop running containers in the selection |
+| `R` | Restart running containers in the selection |
+| `L` | Stream logs for the selected service |
+
+`I`, `P` and `R` act on the whole project when a project header is selected, and on that single container when a service or loose row is selected. Only containers in an actionable state are targeted. The batch runs one container at a time with visible progress; a failure does not stop the rest and the failed containers are named at the end. Only one batch runs at a time.
+
+Starting containers only starts the existing ones; it does not recreate them from the YAML file.
 
 ### Container List
 

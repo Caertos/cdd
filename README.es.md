@@ -17,7 +17,7 @@
 
 **La interfaz se organiza en vistas, dentro de un marco que nunca desaparece.**
 
-- **Tres pestañas bajo la cabecera:** Contenedores, Proyectos e Imágenes. `Tab` / `Shift+Tab` cambian entre ellas y `1`, `2`, `3` van directo a una. Proyectos e Imágenes son marcadores por ahora.
+- **Tres pestañas bajo la cabecera:** Contenedores, Proyectos e Imágenes. `Tab` / `Shift+Tab` cambian entre ellas y `1`, `2`, `3` van directo a una. La v5.0 introdujo el marco y las pestañas; Proyectos ya es una vista real (ver [Proyectos](#proyectos)) e Imágenes sigue siendo un marcador.
 - **Nada reemplaza ya la pantalla.** El asistente de creación y los logs se abren dentro de la vista, con la cabecera, las pestañas y las teclas a la vista.
 - **Cada vista conserva su estado.** Cambia de pestaña y vuelve: la selección, el filtro y el orden siguen como los dejaste.
 - **Tus teclas son las mismas.** Cada acción conserva su tecla y actúa en Contenedores; ver [Vistas](#vistas).
@@ -34,7 +34,8 @@ Las notas de versiones anteriores se guardan en [`CHANGELOG.md`](CHANGELOG.md).
 - 🐳 Vista en vivo de todos los contenedores Docker con estadísticas de CPU/memoria
 - 🔄 Auto-refresco cada pocos segundos — siempre actualizado
 - ⌨️ Acciones controladas por teclado: iniciar, detener, reiniciar, ver logs, eliminar
-- 🗂️ Vistas — pestañas Contenedores, Proyectos e Imágenes; la cabecera y las pestañas siempre visibles
+- 🗂️ Vistas — pestañas Contenedores, Proyectos e Imágenes; Proyectos agrupa los contenedores por proyecto de Docker Compose, y la cabecera y las pestañas siempre están visibles
+- 📦 **Proyectos** — contenedores agrupados por proyecto de Docker Compose, con resumen de estado, plegado y acciones en grupo (`I`, `P`, `R`); Imágenes sigue siendo un marcador
 - 🎨 **Veredictos de salud** — running, starting, stopped, crashed, crash-loop, restarting o unhealthy, leídos de los propios datos de Docker
 - ⚪ Detenido vs caído — un contenedor que paraste tú se ve gris; el rojo se reserva para fallos reales
 - 🔍 **Explica por qué falló** — un panel con la causa probable y las últimas líneas del log, sin que tengas que pedirlo
@@ -81,7 +82,7 @@ Usa `↑` / `↓` para navegar por los contenedores. El **HUD** en la parte infe
 
 ### Vistas
 
-Bajo la cabecera hay tres pestañas, siempre visibles: **Contenedores**, **Proyectos** e **Imágenes**. Proyectos e Imágenes son marcadores por ahora y llegarán en próximas versiones. Cada acción conserva su tecla (`C` crear, `L` logs…) y solo actúa en Contenedores.
+Bajo la cabecera hay tres pestañas, siempre visibles: **Contenedores**, **Proyectos** e **Imágenes**. Proyectos agrupa tus contenedores por proyecto de Docker Compose; Imágenes sigue siendo un marcador. Cada acción conserva su tecla (`C` crear, `L` logs…); las acciones de contenedor también funcionan sobre proyectos (ver [Proyectos](#proyectos)).
 
 | Tecla              | Acción                                            |
 | ------------------ | ------------------------------------------------- |
@@ -90,6 +91,34 @@ Bajo la cabecera hay tres pestañas, siempre visibles: **Contenedores**, **Proye
 | `?` `Q`            | Ayuda y salir, en todas las vistas                |
 
 El asistente de creación, la ayuda y los logs se abren dentro de la vista, con la cabecera y las pestañas a la vista (`Tab` dentro del asistente sigue buscando en Docker Hub o insertando una variable de entorno; no cambia de vista). En un terminal de menos de 20 filas se quitan el pie y el margen interior; la cabecera, las pestañas y las teclas se conservan. Al cambiar de vista y volver, la selección, el filtro y el orden siguen como los dejaste.
+
+### Proyectos
+
+Proyectos agrupa los contenedores por proyecto de Docker Compose, usando las etiquetas que escribe Compose (`com.docker.compose.project` y `com.docker.compose.service`). Los contenedores sin etiquetas de proyecto aparecen bajo **Loose** al final. CDD solo lee etiquetas: no lee archivos compose ni ejecuta `docker compose`.
+
+Cada cabecera de proyecto muestra su estado y cuántos contenedores están en marcha:
+
+| Símbolo | Estado | Significado |
+| ------- | ------ | ----------- |
+| `●` verde | En marcha | Todos los contenedores están corriendo |
+| `◐` amarillo | Parcial | Algunos contenedores corren y otros no |
+| `●` rojo | Con fallos | Al menos un contenedor falla; el resumen nombra el servicio o servicios que fallan |
+| `○` gris | Detenido | Ningún contenedor está corriendo |
+
+El resumen dice `3 of 3 running`, `1 of 3 running · db failed` o `stopped`. Los servicios muestran el nombre del servicio de Compose (`db`) en lugar del nombre completo del contenedor. El plegado de cada proyecto se conserva entre refrescos.
+
+| Tecla | Acción |
+| ----- | ------ |
+| `↑` / `↓` | Navegar cabeceras de proyecto y filas de servicio como una sola lista |
+| `Enter` / `→` | Plegar o desplegar el proyecto seleccionado |
+| `I` | Arrancar los contenedores parados de la selección |
+| `P` | Detener los contenedores en marcha de la selección |
+| `R` | Reiniciar los contenedores en marcha de la selección |
+| `L` | Ver los logs del servicio seleccionado |
+
+`I`, `P` y `R` actúan sobre todo el proyecto cuando hay una cabecera de proyecto seleccionada, y solo sobre ese contenedor cuando hay una fila de servicio o un contenedor suelto seleccionado. Solo se toman los contenedores en un estado accionable. El lote se ejecuta de uno en uno con progreso visible; un fallo no detiene al resto y al final se nombran los contenedores que fallaron. Solo se ejecuta un lote a la vez.
+
+Arrancar contenedores solo arranca los que ya existen; no los recrea a partir del archivo YAML.
 
 ### Lista de Contenedores
 
