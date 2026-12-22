@@ -100,24 +100,23 @@ export default function App({ rows }) {
   // "why is this container failing", and together they would not fit. It also
   // stays out when the terminal is too short to leave the list a few rows:
   // a frame as tall as the terminal makes Ink stack a copy of it per redraw.
-  const showDiagnosis = shouldShowDiagnosis(
-    controls,
-    connection,
-    terminalRows,
-    compact
-  );
+  const showDiagnosis =
+    controls.activeView === 'containers' &&
+    shouldShowDiagnosis(controls, connection, terminalRows, compact);
 
   // Help opens under the list, like the logs panel, and takes the logs
   // panel's place while it is open: both cannot fit, and the list is what the
   // help is about.
   const showHelpPanel = controls.showHelp && !controls.creatingContainer;
   const showLogsPanel = controls.showLogs && !showHelpPanel;
+  const isProjectsView = controls.activeView === 'projects';
   const layout = {
     showDebug: controls.showDebugLogs,
     isFiltering: controls.view.isFiltering,
     isStale: connection.isStale,
     hasMessage: Boolean(controls.message),
     compact,
+    extraRows: isProjectsView ? 1 : 0,
   };
   const helpRows = showHelpPanel
     ? helpPanelRows(
@@ -204,7 +203,18 @@ export default function App({ rows }) {
       />
     );
   } else if (controls.activeView === 'projects') {
-    viewContent = <ProjectsView />;
+    viewContent = (
+      <ProjectsView
+        controls={controls}
+        health={health}
+        connection={connection}
+        availableRows={availableRows}
+        showHelpPanel={showHelpPanel}
+        showLogsPanel={showLogsPanel}
+        helpRows={helpRows}
+        logLines={logLines}
+      />
+    );
   } else if (controls.activeView === 'images') {
     viewContent = <ImagesView />;
   } else {
@@ -231,8 +241,13 @@ export default function App({ rows }) {
           <Header
             visibleCount={controls.view.visible.length}
             totalCount={controls.view.totalCount}
-            query={controls.view.query}
-            sortMode={controls.view.sortMode}
+            query={isProjectsView ? '' : controls.view.query}
+            sortMode={isProjectsView ? undefined : controls.view.sortMode}
+            projectCount={
+              isProjectsView
+                ? (controls.projects?.projects?.length ?? 0)
+                : undefined
+            }
             update={{ status: updater.status, latest: updater.latest }}
           />
           <Text> </Text>

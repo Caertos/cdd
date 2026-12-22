@@ -82,6 +82,17 @@ describe('reservedRows', () => {
       BASE_CHROME_ROWS + 1 + 2 + 1 + DIAGNOSTIC_PANEL_ROWS + DEBUG_PANEL_ROWS
     );
   });
+
+  test('extraRows defaults to zero and adds the given rows', () => {
+    expect(reservedRows({ extraRows: 0 })).toBe(BASE_CHROME_ROWS);
+    expect(reservedRows({ extraRows: 1 })).toBe(BASE_CHROME_ROWS + 1);
+    expect(reservedRows({ extraRows: 2 })).toBe(BASE_CHROME_ROWS + 2);
+  });
+
+  test('extraRows ignores a non-finite value', () => {
+    expect(reservedRows({ extraRows: NaN })).toBe(BASE_CHROME_ROWS);
+    expect(reservedRows({ extraRows: undefined })).toBe(BASE_CHROME_ROWS);
+  });
 });
 
 describe('logViewLines', () => {

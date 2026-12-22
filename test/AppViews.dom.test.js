@@ -89,9 +89,30 @@ await jest.unstable_mockModule(
 // containers are the only input; useControls stays real so the keymap, the
 // view router and the wizard are the code under test.
 const CONTAINERS = [
-  { id: 'id-web', name: 'web', image: 'nginx:latest', state: 'running', status: 'Up 1 m', ports: [] },
-  { id: 'id-db', name: 'db', image: 'nginx:latest', state: 'running', status: 'Up 1 m', ports: [] },
-  { id: 'id-cache', name: 'cache', image: 'nginx:latest', state: 'running', status: 'Up 1 m', ports: [] },
+  {
+    id: 'id-web',
+    name: 'web',
+    image: 'nginx:latest',
+    state: 'running',
+    status: 'Up 1 m',
+    ports: [],
+  },
+  {
+    id: 'id-db',
+    name: 'db',
+    image: 'nginx:latest',
+    state: 'running',
+    status: 'Up 1 m',
+    ports: [],
+  },
+  {
+    id: 'id-cache',
+    name: 'cache',
+    image: 'nginx:latest',
+    state: 'running',
+    status: 'Up 1 m',
+    ports: [],
+  },
 ];
 const freshConnection = () => ({
   status: 'ok',
@@ -131,9 +152,12 @@ await jest.unstable_mockModule('../src/hooks/useTerminalHeight.js', () => ({
 }));
 
 // Rows read their stats through props; the shared poller must not start.
-await jest.unstable_mockModule('../src/hooks/useSharedContainerStats.js', () => ({
-  useSharedContainerStats: () => ({ stats: new Map(), errors: new Map() }),
-}));
+await jest.unstable_mockModule(
+  '../src/hooks/useSharedContainerStats.js',
+  () => ({
+    useSharedContainerStats: () => ({ stats: new Map(), errors: new Map() }),
+  })
+);
 
 // Imported after the mocks; the mock factories read them only at render time.
 const { STRINGS } = await import('../src/helpers/strings.js');
@@ -166,13 +190,17 @@ describe('App — views and the persistent shell (TASK-12)', () => {
   test('c opens the wizard and keeps the header and the tabs (D11)', async () => {
     const { getByText } = await setup();
     expect(getByText(/3 containers found/)).toBeTruthy();
-    for (const tab of TABS) { expect(getByText(tab)).toBeTruthy(); }
+    for (const tab of TABS) {
+      expect(getByText(tab)).toBeTruthy();
+    }
 
     press('c');
 
     expect(getByText(/Step 1 of/)).toBeTruthy();
     expect(getByText(/3 containers found/)).toBeTruthy();
-    for (const tab of TABS) { expect(getByText(tab)).toBeTruthy(); }
+    for (const tab of TABS) {
+      expect(getByText(tab)).toBeTruthy();
+    }
   });
 
   test('the selected row survives a trip to Projects', async () => {
@@ -182,8 +210,11 @@ describe('App — views and the persistent shell (TASK-12)', () => {
     expect(markedRowText(getByText)).toContain('db');
 
     press('', { tab: true });
-    expect(getByText(STRINGS.views.projectsPlaceholder)).toBeTruthy();
-    for (const tab of TABS) { expect(getByText(tab)).toBeTruthy(); }
+    expect(getByText(STRINGS.projects.startNote)).toBeTruthy();
+    expect(getByText(`── ${STRINGS.projects.loose} ──────`)).toBeTruthy();
+    for (const tab of TABS) {
+      expect(getByText(tab)).toBeTruthy();
+    }
 
     press('1');
     expect(markedRowText(getByText)).toContain('db');
@@ -196,8 +227,12 @@ describe('App — views and the persistent shell (TASK-12)', () => {
     press('c');
 
     expect(queryByText(/Step 1 of/)).toBeNull();
-    expect(getByText(STRINGS.views.projectsPlaceholder)).toBeTruthy();
-    for (const tab of TABS) { expect(getByText(tab)).toBeTruthy(); }
+    expect(getByText(STRINGS.projects.startNote)).toBeTruthy();
+    expect(getByText(STRINGS.projectFound(0))).toBeTruthy();
+    expect(getByText(`── ${STRINGS.projects.loose} ──────`)).toBeTruthy();
+    for (const tab of TABS) {
+      expect(getByText(tab)).toBeTruthy();
+    }
   });
 });
 
@@ -205,7 +240,9 @@ describe('App — the footer on short terminals (TASK-12)', () => {
   test('a 15-row terminal keeps the tabs, the key hints and a list row, and drops the footer', async () => {
     rowsMock = 15;
     const { getByText, getAllByText, queryByText } = await setup();
-    for (const tab of TABS) { expect(getByText(tab)).toBeTruthy(); }
+    for (const tab of TABS) {
+      expect(getByText(tab)).toBeTruthy();
+    }
     // Only some rows fit: the list is sorted by name, so which of them shows
     // is not the point. One row is enough.
     expect(getAllByText(/^(web|db|cache)$/).length).toBeGreaterThan(0);

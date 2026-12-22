@@ -103,6 +103,7 @@ export function helpPanelRows(terminalRows, bindingCount, otherRows) {
  * @param {boolean} [options.showLogs=false] - Logs panel is visible
  * @param {number} [options.logLines] - Log lines the panel shows
  * @param {number} [options.helpRows] - Height of the help panel, 0 when closed
+ * @param {number} [options.extraRows=0] - Extra rows the active view reserves
  * @param {boolean} [options.compact=false] - Compact shell: drops COMPACT_SAVED_ROWS
  * @returns {number} Reserved rows
  */
@@ -115,6 +116,7 @@ export function reservedRows({
   showLogs = false,
   logLines = LOG_VIEW_LINES,
   helpRows = 0,
+  extraRows = 0,
   compact = false,
 } = {}) {
   return (
@@ -126,6 +128,7 @@ export function reservedRows({
     (hasDiagnosis ? DIAGNOSTIC_PANEL_ROWS : 0) +
     (showDebug ? DEBUG_PANEL_ROWS : 0) +
     (showLogs ? 4 + logLines : 0) +
-    helpRows
+    helpRows +
+    (Number.isFinite(extraRows) ? extraRows : 0)
   );
 }

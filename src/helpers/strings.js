@@ -353,8 +353,6 @@ export const STRINGS = {
     containers: 'Containers',
     projects: 'Projects',
     images: 'Images',
-    projectsPlaceholder:
-      'Your Docker Compose projects will appear here. Coming in the next version.',
     imagesPlaceholder:
       'Your Docker images will appear here. Not available yet.',
   },

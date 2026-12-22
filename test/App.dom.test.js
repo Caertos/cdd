@@ -62,9 +62,12 @@ await jest.unstable_mockModule('../src/hooks/useTerminalHeight.js', () => ({
 }));
 
 // The list renders ContainerRow, which reads its stats through this hook.
-await jest.unstable_mockModule('../src/hooks/useSharedContainerStats.js', () => ({
-  useSharedContainerStats: () => ({ stats: new Map(), errors: new Map() }),
-}));
+await jest.unstable_mockModule(
+  '../src/hooks/useSharedContainerStats.js',
+  () => ({
+    useSharedContainerStats: () => ({ stats: new Map(), errors: new Map() }),
+  })
+);
 
 await jest.unstable_mockModule('../src/hooks/useControls.js', () => ({
   useControls: () => ({
@@ -73,11 +76,35 @@ await jest.unstable_mockModule('../src/hooks/useControls.js', () => ({
     view,
     activeView,
     views: [
-      { id: 'containers', title: STRINGS.views.containers, enabled: true, shortcut: 1 },
-      { id: 'projects', title: STRINGS.views.projects, enabled: false, shortcut: 2 },
-      { id: 'images', title: STRINGS.views.images, enabled: false, shortcut: 3 },
+      {
+        id: 'containers',
+        title: STRINGS.views.containers,
+        enabled: true,
+        shortcut: 1,
+      },
+      {
+        id: 'projects',
+        title: STRINGS.views.projects,
+        enabled: false,
+        shortcut: 2,
+      },
+      {
+        id: 'images',
+        title: STRINGS.views.images,
+        enabled: false,
+        shortcut: 3,
+      },
     ],
     setActiveView: jest.fn(),
+    projects: {
+      projects: [],
+      loose: [],
+      summaries: new Map(),
+      rows: [],
+      collapsed: new Set(),
+      toggle: jest.fn(),
+    },
+    selectedProjectRow: null,
     message: '',
     messageColor: 'gray',
     showLogs,
@@ -163,7 +190,7 @@ function renderApp(query, cursor) {
  */
 const caretNode = (container) =>
   Array.from(container.querySelectorAll('span[data-inverse="true"]')).find(
-    (n) => !/^\d (Containers|Projects|Images)$/.test(n.textContent),
+    (n) => !/^\d (Containers|Projects|Images)$/.test(n.textContent)
   ) ?? null;
 
 /** The node that holds the value of the filter field (the caret is inside). */
@@ -284,10 +311,12 @@ describe('App — the shell (TASK-12)', () => {
     expect(getByText('3 Images').getAttribute('data-inverse')).toBeNull();
   });
 
-  test('shows the projects placeholder on the projects view', () => {
+  test('shows the projects view with its start note and project count', () => {
     activeView = 'projects';
     const { getByText } = renderShell();
-    expect(getByText(STRINGS.views.projectsPlaceholder)).toBeTruthy();
+    expect(getByText(STRINGS.noContainers)).toBeTruthy();
+    expect(getByText(STRINGS.projects.startNote)).toBeTruthy();
+    expect(getByText(STRINGS.projectFound(0))).toBeTruthy();
     expect(getByText('1 Containers')).toBeTruthy();
     expect(getByText('2 Projects')).toBeTruthy();
     expect(getByText('3 Images')).toBeTruthy();
@@ -333,8 +362,22 @@ describe('App — the shell (TASK-12)', () => {
   });
 
   test('shows only the log viewer in the content while the logs are open', () => {
-    const web = { id: 'id-web', name: 'web', image: 'nginx:latest', state: 'running', status: 'Up 1 m', ports: [] };
-    const db = { id: 'id-db', name: 'db', image: 'nginx:latest', state: 'running', status: 'Up 1 m', ports: [] };
+    const web = {
+      id: 'id-web',
+      name: 'web',
+      image: 'nginx:latest',
+      state: 'running',
+      status: 'Up 1 m',
+      ports: [],
+    };
+    const db = {
+      id: 'id-db',
+      name: 'db',
+      image: 'nginx:latest',
+      state: 'running',
+      status: 'Up 1 m',
+      ports: [],
+    };
     showLogs = true;
     logsLines = ['alpha', 'beta'];
     selectedContainer = web;
@@ -358,7 +401,14 @@ describe('App — the shell (TASK-12)', () => {
   });
 
   test('keeps at least one log line on a 15-row terminal', () => {
-    const web = { id: 'id-web', name: 'web', image: 'nginx:latest', state: 'running', status: 'Up 1 m', ports: [] };
+    const web = {
+      id: 'id-web',
+      name: 'web',
+      image: 'nginx:latest',
+      state: 'running',
+      status: 'Up 1 m',
+      ports: [],
+    };
     terminalRowsMock = 15;
     showLogs = true;
     logsLines = ['alpha', 'beta', 'gamma'];
