@@ -6,10 +6,28 @@
 import { jest } from '@jest/globals';
 import React from 'react';
 import { renderApp, stripAnsi, KEY } from './support/ink.js';
+import { installFakeDocker } from './support/fakeDocker.js';
 import { STRINGS } from '../../src/helpers/strings.js';
 
 const LABEL_PROJECT = 'com.docker.compose.project';
 const LABEL_SERVICE = 'com.docker.compose.service';
+
+// Explicit availability keeps the Projects layout deterministic: with Compose
+// available the fixture's label projects (no compose files) show the
+// "Compose file not accessible" notice on project headers, so the row budget
+// does not depend on whether the host has docker compose installed.
+const FAKE_COMPOSE_SCRIPT = `
+const args = process.argv.slice(2);
+if (args[0] === 'compose' && args[1] === 'version') {
+  process.stdout.write('2.29.1\\n');
+  process.exit(0);
+}
+if (args.includes('config')) {
+  process.stdout.write(JSON.stringify({ name: 'layout', services: {} }) + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`;
 
 const PROJECT_COUNT = 12;
 const containers = [];
@@ -113,6 +131,16 @@ const frameLines = (ui) =>
 
 describe('Projects view layout (real Ink, no Docker)', () => {
   let ui = null;
+  let fakeDocker = null;
+
+  beforeAll(() => {
+    fakeDocker = installFakeDocker(FAKE_COMPOSE_SCRIPT);
+  });
+
+  afterAll(() => {
+    fakeDocker?.cleanup();
+    fakeDocker = null;
+  });
 
   afterEach(() => {
     if (ui) ui.unmount();
@@ -120,7 +148,7 @@ describe('Projects view layout (real Ink, no Docker)', () => {
   });
 
   test.each([
-    [15, 12, 22],
+    [15, 11, 23],
     [24, 5, 23],
   ])(
     'rows=%i fits the frame and keeps the selection visible after scrolling',
@@ -131,9 +159,13 @@ describe('Projects view layout (real Ink, no Docker)', () => {
       await ui.press(KEY.tab);
       await ui.waitForText('proj-01');
       await ui.waitForText(STRINGS.projects.startNote);
+      // Wait for the async Compose probe before scrolling so the row budget
+      // below is settled from the first keypress.
+      await ui.waitForText(STRINGS.projects.compose.fileUnavailable);
 
       let frame = stripAnsi(ui.lastFrame()).replace(/\n+$/, '');
       expect(frame).toContain(STRINGS.projectFound(PROJECT_COUNT));
+      expect(frame).toContain(STRINGS.projects.compose.fileUnavailable);
       expect(frame.split('\n').length).toBeLessThanOrEqual(rows);
       expect(frame).not.toMatch(/TASK-\d+/i);
 

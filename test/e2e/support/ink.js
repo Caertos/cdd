@@ -86,6 +86,7 @@ export const KEY = {
   pageDown: '\u001b[6~',
   ctrlG: '\u0007',
   ctrlU: '\u0015',
+  ctrlC: '\u0003',
   home: '\u001b[H',
   ctrlR: '\u0012',
 };

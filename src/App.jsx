@@ -10,7 +10,7 @@
  * <App />
  */
 import React, { useEffect } from 'react';
-import { Text, useApp } from 'ink';
+import * as Ink from 'ink';
 import { setSuspendTerminal } from './helpers/appState.js';
 import { useContainers } from './hooks/useContainers.js';
 import { useContainerHealth } from './hooks/useContainerHealth.js';
@@ -40,6 +40,26 @@ import { ContainersView } from './views/ContainersView.jsx';
 import { ProjectsView } from './views/ProjectsView.jsx';
 import { ImagesView } from './views/ImagesView.jsx';
 
+const Text = Ink.Text ?? Ink.default?.Text;
+const useApp = Ink.useApp ?? Ink.default?.useApp;
+// Namespace access keeps unit tests that mock `ink` without useStdout working:
+// when the hook is absent the terminal width stays unmeasured and KeyHUD uses
+// its own default.
+const useTerminalColumns = Ink.useStdout ?? Ink.default?.useStdout ?? null;
+
+/**
+ * Terminal width in columns, or undefined when the stdout hook is missing or
+ * does not expose a measurable width.
+ *
+ * @returns {number|undefined}
+ */
+function readTerminalColumns() {
+  if (typeof useTerminalColumns !== 'function') return undefined;
+  const result = useTerminalColumns();
+  const columns = result?.stdout?.columns;
+  return Number.isFinite(columns) && columns > 0 ? columns : undefined;
+}
+
 /**
  * Whether the diagnosis panel fits: it needs a failing container to talk
  * about, gives way to the logs and help panels, and leaves the list a few rows.
@@ -61,6 +81,27 @@ function shouldShowDiagnosis(controls, connection, terminalRows, compact) {
   );
 }
 
+// KeyHUD estimates each item as key + label + 4 columns but renders it with
+// a 2-column gap (key + label + 5), and appends "? more" (9 columns with its
+// gap) when truncated. Reserving that overhead keeps the bar on one line and
+// lets KeyHUD truncate cleanly instead of shrinking items and wrapping
+// "? more" on narrow terminals.
+const HUD_OVERHEAD_COLUMNS = 16;
+
+/**
+ * Width KeyHUD may use inside the shell, or undefined when the terminal width
+ * cannot be measured (KeyHUD falls back to its own default).
+ *
+ * @param {number|undefined} columns - Terminal width
+ * @param {boolean} compact - Compact shell drops padding
+ * @returns {number|undefined}
+ */
+function hudMaxWidth(columns, compact) {
+  if (!Number.isFinite(columns) || columns <= 0) return undefined;
+  const inner = Math.max(1, Math.floor(columns) - (compact ? 2 : 4));
+  return Math.max(10, inner - HUD_OVERHEAD_COLUMNS);
+}
+
 /**
  * @param {Object} [props]
  * @param {number} [props.rows] - Fixed terminal height; tests use it because a
@@ -68,6 +109,7 @@ function shouldShowDiagnosis(controls, connection, terminalRows, compact) {
  */
 export default function App({ rows }) {
   const { suspendTerminal } = useApp();
+  const terminalColumns = readTerminalColumns();
   const { containers, connection } = useContainers();
   const { health, details } = useContainerHealth(containers);
   const launcher = useDockerLauncher();
@@ -266,7 +308,10 @@ export default function App({ rows }) {
       content={viewContent}
       hud={
         controls.creatingContainer || processActive ? null : (
-          <KeyHUD bindings={controls.keymapBindings} />
+          <KeyHUD
+            bindings={controls.keymapBindings}
+            maxWidth={hudMaxWidth(terminalColumns, compact)}
+          />
         )
       }
       footer={<Footer />}
