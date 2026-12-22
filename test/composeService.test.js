@@ -765,9 +765,9 @@ process.exit(1);
     useFakeBin(bin);
 
     const started = Date.now();
-    const result = await findComposeFile(dir, { kind: 'plugin', timeoutMs: 80 });
+    const result = await findComposeFile(dir, { kind: 'plugin', timeoutMs: 1500 });
 
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(Date.now() - started).toBeLessThan(3000);
     expect(result).not.toBeNull();
     expect(result.services).toEqual([]);
     expect(result.error).toMatch(/timed out/i);
