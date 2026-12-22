@@ -42,30 +42,41 @@ function textOf(value) {
 }
 
 /**
- * Read a label as sanitized, trimmed text. Missing or non-string values
- * become null.
+ * Read a label as sanitized, trimmed display text. Missing or non-string
+ * values become null. Only for display-facing fields such as service names.
  *
  * @param {Object} labels
  * @param {string} key
  * @returns {string|null}
  */
-function readTextLabel(labels, key) {
+function readDisplayLabel(labels, key) {
   const raw = ownValue(labels, key);
   return typeof raw === 'string' ? sanitizeTerminalText(raw).trim() : null;
 }
 
 /**
- * Parse comma-separated file paths from a Compose label.
+ * Read a label as its raw string value, without sanitizing or trimming.
+ * Missing or non-string values become null.
+ *
+ * @param {Object} labels
+ * @param {string} key
+ * @returns {string|null}
+ */
+function readRawLabel(labels, key) {
+  const raw = ownValue(labels, key);
+  return typeof raw === 'string' ? raw : null;
+}
+
+/**
+ * Parse comma-separated file paths from a Compose label. Kept entries are
+ * raw; only entries that are entirely whitespace are dropped.
  *
  * @param {unknown} value
  * @returns {string[]}
  */
 function parseConfigFiles(value) {
   if (typeof value !== 'string') return [];
-  return value
-    .split(',')
-    .map((entry) => sanitizeTerminalText(entry).trim())
-    .filter((entry) => entry.length > 0);
+  return value.split(',').filter((entry) => entry.trim().length > 0);
 }
 
 /**
@@ -94,25 +105,35 @@ function parseContainerNumber(value) {
  * Extract the Compose project information from a container's labels.
  * Returns null when the container was not created by Compose.
  *
+ * Project name, workingDir and file lists keep their raw label values so
+ * validation and execution never act on a sanitized alias of another
+ * project. Only display-facing fields such as service are sanitized here.
+ *
  * @param {Record<string,string>} labels
  * @returns {ProjectInfo|null}
  */
 export function extractProjectInfo(labels) {
   if (labels === null || typeof labels !== 'object') return null;
 
-  const project = readTextLabel(labels, PROJECT_LABEL);
-  if (!project) return null;
+  const project = readRawLabel(labels, PROJECT_LABEL);
+  if (typeof project !== 'string' || project.trim().length === 0) return null;
+
+  const rawWorkingDir = readRawLabel(labels, WORKING_DIR_LABEL);
+  const workingDir =
+    typeof rawWorkingDir === 'string' && rawWorkingDir.trim().length > 0
+      ? rawWorkingDir
+      : null;
 
   return {
     project,
-    service: readTextLabel(labels, SERVICE_LABEL) ?? '',
-    workingDir: readTextLabel(labels, WORKING_DIR_LABEL) || null,
+    service: readDisplayLabel(labels, SERVICE_LABEL) ?? '',
+    workingDir,
     configFiles: parseConfigFiles(ownValue(labels, CONFIG_FILES_LABEL)),
     environmentFiles: parseConfigFiles(
       ownValue(labels, ENVIRONMENT_FILE_LABEL)
     ),
     containerNumber: parseContainerNumber(
-      readTextLabel(labels, CONTAINER_NUMBER_LABEL)
+      readDisplayLabel(labels, CONTAINER_NUMBER_LABEL)
     ),
   };
 }
@@ -392,6 +413,27 @@ function serviceRow(container, project, isLoose) {
 }
 
 /**
+ * Display projection of a project for rows: its name is sanitized for
+ * rendering, while the raw label name is kept in `projectName` so validation
+ * and execution never act on a sanitized alias of another project. Projects
+ * whose name is already display-safe keep their identity.
+ *
+ * @param {Object} project
+ * @returns {Object}
+ */
+function displayProjectOf(project) {
+  const rawName = ownValue(project, 'name');
+  if (typeof rawName !== 'string' || rawName.length === 0) return project;
+  const safeName = sanitizeTerminalText(rawName);
+  if (typeof safeName !== 'string' || safeName === rawName) return project;
+  const copy = { ...project, name: safeName };
+  if (!Object.prototype.hasOwnProperty.call(project, 'projectName')) {
+    copy.projectName = rawName;
+  }
+  return copy;
+}
+
+/**
  * Flatten projects and loose containers into navigable rows, respecting the
  * collapsed project set. Disk projects (no containers yet) go in their own
  * section after the loose containers, each with a detail row.
@@ -420,14 +462,19 @@ export function flattenProjectRows(projects, loose, collapsedSet) {
   for (const project of labelProjects) {
     const rawName = ownValue(project, 'name');
     const name = typeof rawName === 'string' ? rawName : '';
-    rows.push({ kind: 'project', id: `project:${name}`, project });
+    const displayProject = displayProjectOf(project);
+    rows.push({
+      kind: 'project',
+      id: `project:${name}`,
+      project: displayProject,
+    });
 
     if (collapsed.has(name)) continue;
     const containers = Array.isArray(ownValue(project, 'containers'))
       ? ownValue(project, 'containers')
       : [];
     for (const container of containers) {
-      rows.push(serviceRow(container, project, false));
+      rows.push(serviceRow(container, displayProject, false));
     }
   }
 
@@ -452,8 +499,13 @@ export function flattenProjectRows(projects, loose, collapsedSet) {
     for (const project of diskProjects) {
       const rawName = ownValue(project, 'name');
       const name = typeof rawName === 'string' ? rawName : '';
-      rows.push({ kind: 'project', id: `project:${name}`, project });
-      rows.push({ kind: 'project-detail', id: null, project });
+      const displayProject = displayProjectOf(project);
+      rows.push({
+        kind: 'project',
+        id: `project:${name}`,
+        project: displayProject,
+      });
+      rows.push({ kind: 'project-detail', id: null, project: displayProject });
     }
   }
 
@@ -505,10 +557,11 @@ async function isExistingDir(value) {
  * @property {string} name
  * @property {'disk'} source
  * @property {boolean} hasContainers - false → "never started"
+ * @property {'label'|'file'} identity - 'label' when remembered from a label project
  * @property {Object} file - Result of findComposeFile
  * @property {string[]} services
  * @property {string|null} error
- * @property {string} workingDir
+ * @property {string|null} workingDir
  * @property {string[]} configFiles
  * @property {string[]} environmentFiles
  * @property {Array<Object>} containers
@@ -517,64 +570,51 @@ async function isExistingDir(value) {
 
 /**
  * Discover Compose projects in the current directory and in the known
- * working_dir values, without recursing, and merge them after the label
- * projects. Projects already shown by labels (including via a symlink) are
- * not duplicated. Broken Compose files are kept with their error.
+ * working_dir values (labels and remembered identities), without recursing.
+ * All discovered disk projects are returned, even when a label project
+ * currently represents the same folder: duplicate hiding happens at render
+ * time in mergeProjectLists. Duplicate directories and files are deduped by
+ * realpath. Broken Compose files are kept with their error.
  *
  * @param {Array<Project>} labelProjects
  * @param {string} cwd
+ * @param {Array<Object>} [rememberedProjects]
  * @returns {Promise<{ merged: Array<Project|DiskProject> }>}
  */
-export async function discoverDiskProjects(labelProjects, cwd) {
+export async function discoverDiskProjects(
+  labelProjects,
+  cwd,
+  rememberedProjects = []
+) {
   const labels = Array.isArray(labelProjects)
     ? labelProjects.filter(
         (project) => project !== null && typeof project === 'object'
       )
     : [];
+  const remembered = Array.isArray(rememberedProjects)
+    ? rememberedProjects.filter(
+        (identity) => identity !== null && typeof identity === 'object'
+      )
+    : [];
 
   const candidateDirs = [];
-  if (typeof cwd === 'string' && cwd.length > 0 && !hasControlChars(cwd)) {
-    candidateDirs.push(cwd);
-  }
-  for (const label of labels) {
-    const workingDir = ownValue(label, 'workingDir');
+  const addCandidate = (value) => {
     if (
-      typeof workingDir === 'string' &&
-      workingDir.length > 0 &&
-      path.isAbsolute(workingDir) &&
-      !hasControlChars(workingDir)
+      typeof value === 'string' &&
+      value.length > 0 &&
+      path.isAbsolute(value) &&
+      !hasControlChars(value)
     ) {
-      candidateDirs.push(workingDir);
+      candidateDirs.push(value);
     }
-  }
+  };
 
-  const labelNames = new Set();
-  const labelConfigPaths = new Set();
-  const labelDirNamePairs = new Set();
+  addCandidate(cwd);
   for (const label of labels) {
-    const rawName = ownValue(label, 'name');
-    const name = typeof rawName === 'string' ? rawName : '';
-    if (name.length > 0) labelNames.add(name);
-
-    const configFiles = ownValue(label, 'configFiles');
-    if (Array.isArray(configFiles)) {
-      for (const file of configFiles) {
-        if (typeof file !== 'string' || file.length === 0) continue;
-        labelConfigPaths.add(await canonicalPath(file));
-      }
-    }
-
-    const workingDir = ownValue(label, 'workingDir');
-    if (
-      name.length > 0 &&
-      typeof workingDir === 'string' &&
-      workingDir.length > 0 &&
-      path.isAbsolute(workingDir) &&
-      !hasControlChars(workingDir)
-    ) {
-      const canonicalDir = await canonicalPath(workingDir);
-      labelDirNamePairs.add(`${name}\u0000${canonicalDir}`);
-    }
+    addCandidate(ownValue(label, 'workingDir'));
+  }
+  for (const identity of remembered) {
+    addCandidate(ownValue(identity, 'workingDir'));
   }
 
   const seenDirs = new Set();
@@ -588,7 +628,7 @@ export async function discoverDiskProjects(labelProjects, cwd) {
   }
 
   const disks = [];
-  const seenDiskNames = new Set();
+  const seenFiles = new Set();
   for (const dir of scanDirs) {
     let file = null;
     try {
@@ -599,18 +639,15 @@ export async function discoverDiskProjects(labelProjects, cwd) {
     if (!file) continue;
 
     const realPath = await canonicalPath(file.path);
-    const canonicalDir = await canonicalPath(file.dir ?? dir);
-    const name = typeof file.projectName === 'string' ? file.projectName : '';
-    if (labelNames.has(name)) continue;
-    if (labelConfigPaths.has(realPath)) continue;
-    if (labelDirNamePairs.has(`${name}\u0000${canonicalDir}`)) continue;
-    if (seenDiskNames.has(name)) continue;
-    seenDiskNames.add(name);
+    if (seenFiles.has(realPath)) continue;
+    seenFiles.add(realPath);
 
+    const name = typeof file.projectName === 'string' ? file.projectName : '';
     disks.push({
       name,
       source: 'disk',
       hasContainers: false,
+      identity: 'file',
       file,
       services: Array.isArray(file.services) ? [...file.services] : [],
       error: file.error ?? null,
@@ -627,48 +664,234 @@ export async function discoverDiskProjects(labelProjects, cwd) {
 }
 
 /**
- * Resolve a path for pure comparisons, without touching the filesystem.
+ * Canonical path via realpath, falling back to path.resolve. Used for
+ * pure-ish comparisons at render time, including symlinked paths.
  *
  * @param {unknown} value
  * @returns {string|null}
  */
-function resolvedPath(value) {
+function canonicalPathSync(value) {
   if (typeof value !== 'string' || value.length === 0) return null;
   try {
-    return path.resolve(value);
+    return fs.realpathSync(value);
   } catch {
-    return null;
+    try {
+      return path.resolve(value);
+    } catch {
+      return null;
+    }
   }
 }
 
 /**
- * Merge label projects with disk projects, dropping any disk project that
- * matches a current label project by name or by resolved config file path.
- * Pure: performs no filesystem scan. Duplicate disk names keep the first.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function stringList(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry) => typeof entry === 'string' && entry.length > 0);
+}
+
+/**
+ * @param {unknown} rememberedProjects
+ * @returns {Array<{name: string, workingDir: string|null, configFiles: string[], environmentFiles: string[]}>}
+ */
+function normalizeRememberedProjects(rememberedProjects) {
+  if (!Array.isArray(rememberedProjects)) return [];
+  const out = [];
+  for (const entry of rememberedProjects) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const rawName = ownValue(entry, 'name');
+    if (typeof rawName !== 'string' || rawName.length === 0) continue;
+    const rawWorkingDir = ownValue(entry, 'workingDir');
+    const workingDir =
+      typeof rawWorkingDir === 'string' && rawWorkingDir.length > 0
+        ? rawWorkingDir
+        : null;
+    out.push({
+      name: rawName,
+      workingDir,
+      configFiles: stringList(ownValue(entry, 'configFiles')),
+      environmentFiles: stringList(ownValue(entry, 'environmentFiles')),
+    });
+  }
+  return out;
+}
+
+/**
+ * @param {Object} disk
+ * @returns {Set<string>}
+ */
+function diskPathCandidates(disk) {
+  const file = ownValue(disk, 'file');
+  const candidates = [
+    ownValue(disk, 'realPath'),
+    ownValue(file, 'path'),
+    ...stringList(ownValue(disk, 'configFiles')),
+  ];
+  const paths = new Set();
+  for (const value of candidates) {
+    const canonical = canonicalPathSync(value);
+    if (canonical !== null) paths.add(canonical);
+  }
+  return paths;
+}
+
+/**
+ * @param {Object} disk
+ * @returns {Set<string>}
+ */
+function diskNames(disk) {
+  const names = new Set();
+  const rawName = ownValue(disk, 'name');
+  if (typeof rawName === 'string' && rawName.length > 0) names.add(rawName);
+  const file = ownValue(disk, 'file');
+  const fileProjectName = ownValue(file, 'projectName');
+  if (typeof fileProjectName === 'string' && fileProjectName.length > 0) {
+    names.add(fileProjectName);
+  }
+  return names;
+}
+
+/**
+ * @param {Object} disk
+ * @returns {string|null}
+ */
+function diskWorkingDir(disk) {
+  const rawWorkingDir = ownValue(disk, 'workingDir');
+  if (typeof rawWorkingDir === 'string' && rawWorkingDir.length > 0) {
+    return rawWorkingDir;
+  }
+  const file = ownValue(disk, 'file');
+  const fileDir = ownValue(file, 'dir');
+  return typeof fileDir === 'string' && fileDir.length > 0 ? fileDir : null;
+}
+
+/**
+ * Find the remembered identity for a disk project by canonical config file
+ * path, or by canonical working_dir + project name. Later identities win.
+ *
+ * @param {Object} disk
+ * @param {Array<Object>} remembered
+ * @returns {Object|null}
+ */
+function rememberedMatchForDisk(disk, remembered) {
+  if (remembered.length === 0) return null;
+  const paths = diskPathCandidates(disk);
+  const names = diskNames(disk);
+  const canonicalDir = canonicalPathSync(diskWorkingDir(disk));
+
+  for (let i = remembered.length - 1; i >= 0; i -= 1) {
+    const identity = remembered[i];
+    for (const configFile of identity.configFiles) {
+      const canonical = canonicalPathSync(configFile);
+      if (canonical !== null && paths.has(canonical)) return identity;
+    }
+    if (canonicalDir !== null && identity.workingDir !== null) {
+      const identityDir = canonicalPathSync(identity.workingDir);
+      if (
+        identityDir !== null &&
+        identityDir === canonicalDir &&
+        names.has(identity.name)
+      ) {
+        return identity;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Return a disk project carrying the remembered label identity when one
+ * matches; otherwise return the disk project unchanged. Never mutates input.
+ *
+ * @param {Object} disk
+ * @param {Array<Object>} remembered
+ * @returns {Object}
+ */
+function enrichDiskProject(disk, remembered) {
+  const match = rememberedMatchForDisk(disk, remembered);
+  if (!match) return disk;
+
+  const file = ownValue(disk, 'file');
+  const rawServices = ownValue(disk, 'services');
+  const fileServices = ownValue(file, 'services');
+  const services = Array.isArray(rawServices)
+    ? rawServices.slice()
+    : Array.isArray(fileServices)
+      ? fileServices.slice()
+      : [];
+  const rawError = ownValue(disk, 'error');
+  const error = rawError === undefined ? null : rawError;
+  const rawRealPath = ownValue(disk, 'realPath');
+  const filePath = ownValue(file, 'path');
+  const realPath =
+    typeof rawRealPath === 'string' && rawRealPath.length > 0
+      ? rawRealPath
+      : typeof filePath === 'string'
+        ? filePath
+        : '';
+
+  return {
+    name: match.name,
+    source: 'disk',
+    hasContainers: false,
+    identity: 'label',
+    file,
+    services,
+    error,
+    workingDir: match.workingDir,
+    configFiles: match.configFiles.slice(),
+    environmentFiles: match.environmentFiles.slice(),
+    containers: [],
+    realPath,
+  };
+}
+
+/**
+ * Merge label projects with disk projects. Disk projects are enriched from
+ * remembered label identities first, then any disk project matching a current
+ * label project by name, canonical config file path, or canonical
+ * working_dir + name is hidden at render time. Pure render helper (no scan);
+ * never mutates inputs. Duplicate disk names keep the first.
  *
  * @param {Array<Project>} labelProjects
  * @param {Array<DiskProject>} diskProjects
+ * @param {Array<Object>} [rememberedProjects]
  * @returns {Array<Project|DiskProject>}
  */
-export function mergeProjectLists(labelProjects, diskProjects) {
+export function mergeProjectLists(
+  labelProjects,
+  diskProjects,
+  rememberedProjects = []
+) {
   const labels = Array.isArray(labelProjects)
     ? labelProjects.filter(
         (project) => project !== null && typeof project === 'object'
       )
     : [];
+  const remembered = normalizeRememberedProjects(rememberedProjects);
 
   const labelNames = new Set();
   const labelPaths = new Set();
+  const labelDirNames = new Set();
   for (const label of labels) {
     const rawName = ownValue(label, 'name');
-    if (typeof rawName === 'string' && rawName.length > 0) {
-      labelNames.add(rawName);
-    }
+    const name =
+      typeof rawName === 'string' && rawName.length > 0 ? rawName : null;
+    if (name !== null) labelNames.add(name);
+
     const configFiles = ownValue(label, 'configFiles');
-    if (!Array.isArray(configFiles)) continue;
-    for (const file of configFiles) {
-      const resolved = resolvedPath(file);
-      if (resolved !== null) labelPaths.add(resolved);
+    if (Array.isArray(configFiles)) {
+      for (const file of configFiles) {
+        const canonical = canonicalPathSync(file);
+        if (canonical !== null) labelPaths.add(canonical);
+      }
+    }
+
+    const canonicalDir = canonicalPathSync(ownValue(label, 'workingDir'));
+    if (name !== null && canonicalDir !== null) {
+      labelDirNames.add(`${name}\u0000${canonicalDir}`);
     }
   }
 
@@ -676,27 +899,42 @@ export function mergeProjectLists(labelProjects, diskProjects) {
   const mergedDisks = [];
   const seenNames = new Set();
 
-  for (const disk of disksInput) {
-    if (disk === null || typeof disk !== 'object') continue;
+  for (const rawDisk of disksInput) {
+    if (rawDisk === null || typeof rawDisk !== 'object') continue;
+    const disk = enrichDiskProject(rawDisk, remembered);
+    const names = diskNames(disk);
     const rawName = ownValue(disk, 'name');
     const name = typeof rawName === 'string' ? rawName : '';
-    if (name.length > 0 && labelNames.has(name)) continue;
-    if (name.length > 0 && seenNames.has(name)) continue;
 
-    const file = ownValue(disk, 'file');
-    const candidates = [
-      resolvedPath(ownValue(disk, 'realPath')),
-      resolvedPath(ownValue(file, 'path')),
-    ];
-    let matchesLabelPath = false;
-    for (const candidate of candidates) {
-      if (candidate !== null && labelPaths.has(candidate)) {
-        matchesLabelPath = true;
+    let hidden = false;
+    for (const candidateName of names) {
+      if (labelNames.has(candidateName)) {
+        hidden = true;
         break;
       }
     }
-    if (matchesLabelPath) continue;
+    if (!hidden) {
+      for (const candidatePath of diskPathCandidates(disk)) {
+        if (labelPaths.has(candidatePath)) {
+          hidden = true;
+          break;
+        }
+      }
+    }
+    if (!hidden) {
+      const canonicalDir = canonicalPathSync(diskWorkingDir(disk));
+      if (canonicalDir !== null) {
+        for (const candidateName of names) {
+          if (labelDirNames.has(`${candidateName}\u0000${canonicalDir}`)) {
+            hidden = true;
+            break;
+          }
+        }
+      }
+    }
+    if (hidden) continue;
 
+    if (name.length > 0 && seenNames.has(name)) continue;
     if (name.length > 0) seenNames.add(name);
     mergedDisks.push(disk);
   }

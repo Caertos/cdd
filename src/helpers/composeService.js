@@ -43,10 +43,11 @@ const activeComposeChildren = new Set();
  * @property {boolean} ok
  * @property {string} reason
  * @property {'label'|'disk'} source
- * @property {string|null} projectName
+ * @property {'label'|'file'} identity - Whether the command carries a label identity
+ * @property {string|null} projectName - Raw -p name when identity is 'label'
  * @property {string|null} workingDir
- * @property {string[]} configFiles
- * @property {string[]} envFiles
+ * @property {string[]} configFiles - All -f files in order
+ * @property {string[]} envFiles - All --env-file files in order
  */
 
 /**
@@ -451,7 +452,7 @@ async function readTopLevelProjectName(filePath) {
       if (!/^name\s*:/.test(line)) continue;
       const colon = line.indexOf(':');
       const rawValue = stripYamlComment(line.slice(colon + 1));
-      const value = sanitizeTerminalText(unquoteYamlScalar(rawValue)).trim();
+      const value = unquoteYamlScalar(rawValue).trim();
       if (value.length > 0) return value;
     }
   } catch {
@@ -496,8 +497,40 @@ function configErrorText(result, timeoutMs) {
 }
 
 /**
+ * @param {string} raw
+ * @returns {{name: string|null, services: string[]}|null}
+ */
+function parseComposeConfigJson(raw) {
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    return null;
+  }
+  const name =
+    typeof data.name === 'string' && data.name.length > 0 ? data.name : null;
+  let services = [];
+  if (
+    data.services !== null &&
+    typeof data.services === 'object' &&
+    !Array.isArray(data.services)
+  ) {
+    services = Object.keys(data.services)
+      .map((key) => sanitizeTerminalText(key).trim())
+      .filter((key) => key.length > 0);
+  }
+  return { name, services };
+}
+
+/**
  * Find the Compose file in a directory by precedence, without recursing.
- * The project is returned even when `config --services` fails.
+ * Reads project name and services from `config --format json`; if that probe
+ * fails (non-zero, timeout, invalid JSON or spawn error) falls back to the
+ * YAML top-level name / directory basename plus `config --services`. The
+ * project is returned even when the config probe fails.
  *
  * @param {string} dir
  * @param {Object} [options]
@@ -527,7 +560,8 @@ export async function findComposeFile(dir, options = {}) {
   if (!chosen) return null;
 
   const yamlName = await readTopLevelProjectName(chosen.path);
-  const projectName = yamlName ?? normalizeProjectName(path.basename(absDir));
+  const fallbackProjectName =
+    yamlName ?? normalizeProjectName(path.basename(absDir));
 
   let kind = options.kind;
   if (!kind) {
@@ -540,10 +574,7 @@ export async function findComposeFile(dir, options = {}) {
   kind = kind === 'standalone' ? 'standalone' : 'plugin';
 
   const command = kind === 'standalone' ? 'docker-compose' : 'docker';
-  const configArgs =
-    kind === 'standalone'
-      ? ['-f', chosen.path, 'config', '--services']
-      : ['compose', '-f', chosen.path, 'config', '--services'];
+  const prefixArgs = kind === 'standalone' ? [] : ['compose'];
   const timeoutMs = options.timeoutMs ?? TIMEOUTS.COMPOSE_CONFIG_SERVICES;
   const env = {
     ...process.env,
@@ -552,22 +583,56 @@ export async function findComposeFile(dir, options = {}) {
     COMPOSE_PROGRESS: 'plain',
   };
 
-  const result = await runCapture(command, configArgs, {
-    cwd: absDir,
-    env,
-    spawnFn: options.spawnFn,
-    timeoutMs,
-  });
+  const jsonResult = await runCapture(
+    command,
+    [...prefixArgs, '-f', chosen.path, 'config', '--format', 'json'],
+    {
+      cwd: absDir,
+      env,
+      spawnFn: options.spawnFn,
+      timeoutMs,
+    }
+  );
 
+  let projectName = fallbackProjectName;
   let services = [];
   let error = null;
-  if (result.ok) {
-    services = result.stdout
-      .split(/\r?\n/)
-      .map((line) => sanitizeTerminalText(line).trim())
-      .filter((line) => line.length > 0);
+
+  const runServicesFallback = async () => {
+    const fallbackResult = await runCapture(
+      command,
+      [...prefixArgs, '-f', chosen.path, 'config', '--services'],
+      {
+        cwd: absDir,
+        env,
+        spawnFn: options.spawnFn,
+        timeoutMs,
+      }
+    );
+    if (fallbackResult.ok) {
+      services = fallbackResult.stdout
+        .split(/\r?\n/)
+        .map((line) => sanitizeTerminalText(line).trim())
+        .filter((line) => line.length > 0);
+      error = null;
+    } else {
+      services = [];
+      error = configErrorText(fallbackResult, timeoutMs);
+    }
+  };
+
+  if (jsonResult.ok) {
+    const parsed = parseComposeConfigJson(jsonResult.stdout);
+    if (parsed !== null) {
+      if (parsed.name !== null) projectName = parsed.name;
+      services = parsed.services;
+    } else {
+      await runServicesFallback();
+    }
+  } else if (jsonResult.timedOut) {
+    error = configErrorText(jsonResult, timeoutMs);
   } else {
-    error = configErrorText(result, timeoutMs);
+    await runServicesFallback();
   }
 
   return {
@@ -611,6 +676,7 @@ function invalidTarget(reason, source) {
     ok: false,
     reason,
     source,
+    identity: source === 'label' ? 'label' : 'file',
     projectName: null,
     workingDir: null,
     configFiles: [],
@@ -619,6 +685,79 @@ function invalidTarget(reason, source) {
 }
 
 /**
+ * Validate a label-shaped identity (label project or remembered disk
+ * project). Values are validated raw: control characters, non-pattern names,
+ * relative or missing paths are rejected, never sanitized into another name.
+ *
+ * @param {Object} project
+ * @param {'label'|'disk'} source
+ * @returns {ResolvedComposeTarget}
+ */
+function resolveIdentityTarget(project, source) {
+  const rawName = project.projectName ?? project.name ?? project.project;
+  if (
+    typeof rawName !== 'string' ||
+    rawName.length === 0 ||
+    hasControlChars(rawName) ||
+    !PROJECT_NAME_PATTERN.test(rawName)
+  ) {
+    return invalidTarget('invalid-name', source);
+  }
+
+  const workingDir = project.workingDir;
+  if (!isAbsoluteExistingDir(workingDir)) {
+    return invalidTarget('invalid-working-dir', source);
+  }
+
+  const configFiles = project.configFiles;
+  if (!Array.isArray(configFiles) || configFiles.length === 0) {
+    return invalidTarget('invalid-config-file', source);
+  }
+  for (const file of configFiles) {
+    if (!isAbsoluteExistingFile(file)) {
+      return invalidTarget('invalid-config-file', source);
+    }
+  }
+
+  let rawEnv;
+  if (project.envFiles !== undefined) {
+    rawEnv = project.envFiles;
+  } else if (project.environmentFiles !== undefined) {
+    rawEnv = project.environmentFiles;
+  } else {
+    rawEnv = undefined;
+  }
+
+  let envFiles = [];
+  if (rawEnv !== undefined && rawEnv !== null) {
+    if (!Array.isArray(rawEnv)) {
+      return invalidTarget('invalid-env-file', source);
+    }
+    for (const envFile of rawEnv) {
+      if (!isAbsoluteExistingFile(envFile)) {
+        return invalidTarget('invalid-env-file', source);
+      }
+    }
+    envFiles = rawEnv.slice();
+  }
+
+  return {
+    ok: true,
+    reason: '',
+    source,
+    identity: 'label',
+    projectName: rawName,
+    workingDir,
+    configFiles: configFiles.slice(),
+    envFiles,
+  };
+}
+
+/**
+ * Validate a default disk project (no remembered label identity): it acts on
+ * its own file with `-f <path>` and the file directory as cwd, without -p or
+ * --env-file.
+ *
  * @param {Object} project
  * @returns {ResolvedComposeTarget}
  */
@@ -671,6 +810,7 @@ function resolveDiskTarget(project) {
     ok: true,
     reason: '',
     source: 'disk',
+    identity: 'file',
     projectName,
     workingDir: rawDir,
     configFiles: [rawPath],
@@ -680,6 +820,8 @@ function resolveDiskTarget(project) {
 
 /**
  * Validate a project (label or disk) before building or running any command.
+ * Remembered disk projects (identity === 'label') are validated and keep the
+ * same raw label identity; default disk projects act only on their file.
  *
  * @param {Object|null|undefined} project
  * @returns {ResolvedComposeTarget}
@@ -689,65 +831,12 @@ export function resolveComposeTarget(project) {
     return invalidTarget('no-project', 'label');
   }
   if (project.source === 'disk') {
+    if (project.identity === 'label') {
+      return resolveIdentityTarget(project, 'disk');
+    }
     return resolveDiskTarget(project);
   }
-
-  const rawName = project.projectName ?? project.name ?? project.project;
-  if (
-    typeof rawName !== 'string' ||
-    rawName.length === 0 ||
-    hasControlChars(rawName) ||
-    !PROJECT_NAME_PATTERN.test(rawName)
-  ) {
-    return invalidTarget('invalid-name', 'label');
-  }
-
-  const workingDir = project.workingDir;
-  if (!isAbsoluteExistingDir(workingDir)) {
-    return invalidTarget('invalid-working-dir', 'label');
-  }
-
-  const configFiles = project.configFiles;
-  if (!Array.isArray(configFiles) || configFiles.length === 0) {
-    return invalidTarget('invalid-config-file', 'label');
-  }
-  for (const file of configFiles) {
-    if (!isAbsoluteExistingFile(file)) {
-      return invalidTarget('invalid-config-file', 'label');
-    }
-  }
-
-  let rawEnv;
-  if (project.envFiles !== undefined) {
-    rawEnv = project.envFiles;
-  } else if (project.environmentFiles !== undefined) {
-    rawEnv = project.environmentFiles;
-  } else {
-    rawEnv = undefined;
-  }
-
-  let envFiles = [];
-  if (rawEnv !== undefined && rawEnv !== null) {
-    if (!Array.isArray(rawEnv)) {
-      return invalidTarget('invalid-env-file', 'label');
-    }
-    for (const envFile of rawEnv) {
-      if (!isAbsoluteExistingFile(envFile)) {
-        return invalidTarget('invalid-env-file', 'label');
-      }
-    }
-    envFiles = rawEnv.slice();
-  }
-
-  return {
-    ok: true,
-    reason: '',
-    source: 'label',
-    projectName: rawName,
-    workingDir,
-    configFiles: configFiles.slice(),
-    envFiles,
-  };
+  return resolveIdentityTarget(project, 'label');
 }
 
 const ACTION_STEPS = {
@@ -777,9 +866,9 @@ export function planComposeAction(project, action, options = {}) {
   if (!actionSteps) return { ok: false, reason: 'invalid-action' };
 
   const kind = options.kind === 'standalone' ? 'standalone' : 'plugin';
-  const isDisk = target.source === 'disk';
-  const projectName = isDisk ? null : target.projectName;
-  const envFiles = isDisk ? [] : target.envFiles;
+  const useIdentity = target.identity === 'label';
+  const projectName = useIdentity ? target.projectName : null;
+  const envFiles = useIdentity ? target.envFiles : [];
 
   const steps = actionSteps.map((actionArgs) => {
     const invocation = buildInvocation(actionArgs, {
@@ -816,6 +905,9 @@ function isResolvedTarget(value) {
     typeof value === 'object' &&
     typeof value.ok === 'boolean' &&
     (value.source === 'label' || value.source === 'disk') &&
+    (value.identity === undefined ||
+      value.identity === 'label' ||
+      value.identity === 'file') &&
     Array.isArray(value.configFiles) &&
     Object.prototype.hasOwnProperty.call(value, 'workingDir')
   );
@@ -838,12 +930,14 @@ function resolveRunInvocation(args, options) {
     if (!target.ok) {
       return { error: `Invalid Compose target: ${target.reason}` };
     }
-    const isDisk = target.source === 'disk';
+    const useIdentity =
+      target.identity === 'label' ||
+      (target.identity === undefined && target.source === 'label');
     const invocation = buildInvocation(args, {
       kind,
-      projectName: isDisk ? null : target.projectName,
+      projectName: useIdentity ? target.projectName : null,
       configFiles: target.configFiles,
-      envFiles: isDisk ? [] : target.envFiles,
+      envFiles: useIdentity ? target.envFiles : [],
     });
     return {
       ...invocation,

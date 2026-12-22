@@ -123,13 +123,34 @@ function writeConfigDocker(bin, options = {}) {
     stderr = '',
     code = 0,
     sleepMs = 0,
+    json = null,
+    jsonFailure = null,
+    services = null,
   } = options;
+  const jsonPayload =
+    json === null
+      ? stdout
+      : typeof json === 'string'
+        ? json
+        : JSON.stringify(json);
+  const servicesPayload = services === null ? stdout : services;
+  const jsonBlock = jsonFailure
+    ? `process.stderr.write(${JSON.stringify(jsonFailure.stderr ?? '')});
+process.exitCode = ${jsonFailure.code ?? 1};`
+    : `process.stdout.write(${JSON.stringify(jsonPayload)});
+process.stderr.write(${JSON.stringify(stderr)});
+process.exitCode = ${code};`;
+  const servicesBlock = `process.stdout.write(${JSON.stringify(servicesPayload)});
+process.stderr.write(${JSON.stringify(stderr)});
+process.exitCode = ${code};`;
   const behavior =
     sleepMs > 0
       ? `setTimeout(() => {}, ${sleepMs});`
-      : `process.stdout.write(${JSON.stringify(stdout)});
-process.stderr.write(${JSON.stringify(stderr)});
-process.exitCode = ${code};`;
+      : `if (args.includes('--format')) {
+${jsonBlock}
+} else {
+${servicesBlock}
+}`;
   bin.write(
     name,
     `
@@ -308,7 +329,10 @@ describe('findComposeFile', () => {
     }
     const logPath = path.join(root, 'calls.log');
     const bin = fakeBin();
-    writeConfigDocker(bin, { logPath, stdout: 'db\nweb\n' });
+    writeConfigDocker(bin, {
+      logPath,
+      json: { services: { db: {}, web: {} } },
+    });
     useFakeBin(bin);
 
     const result = await findComposeFile(dir, { kind: 'plugin' });
@@ -328,7 +352,8 @@ describe('findComposeFile', () => {
       '-f',
       path.join(dir, 'compose.yaml'),
       'config',
-      '--services',
+      '--format',
+      'json',
     ]);
     expect(calls[0].cwd).toBe(fs.realpathSync(dir));
     expect(calls[0].env).toEqual({
@@ -341,7 +366,7 @@ describe('findComposeFile', () => {
     const root = tempDir();
     const logPath = path.join(root, 'calls.log');
     const bin = fakeBin();
-    writeConfigDocker(bin, { logPath, stdout: 'web\n' });
+    writeConfigDocker(bin, { logPath, json: { services: { web: {} } } });
     useFakeBin(bin);
 
     const cases = [
@@ -381,11 +406,165 @@ describe('findComposeFile', () => {
     );
     const logPath = path.join(root, 'calls.log');
     const bin = fakeBin();
-    writeConfigDocker(bin, { logPath, stdout: 'web\n' });
+    writeConfigDocker(bin, { logPath, json: { services: { web: {} } } });
     useFakeBin(bin);
 
     const result = await findComposeFile(dir, { kind: 'plugin' });
     expect(result.projectName).toBe('custom-app');
+  });
+
+  test('prefers the project name reported by Compose config JSON over the YAML name', async () => {
+    const root = tempDir();
+    const dir = path.join(root, 'folder-name');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(
+      path.join(dir, 'compose.yaml'),
+      'name: yaml-name\nservices:\n  web:\n    image: nginx\n'
+    );
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    writeConfigDocker(bin, {
+      logPath,
+      json: { name: 'from-compose', services: { web: {} } },
+    });
+    useFakeBin(bin);
+
+    const result = await findComposeFile(dir, { kind: 'plugin' });
+    expect(result.projectName).toBe('from-compose');
+    expect(result.services).toEqual(['web']);
+  });
+
+  test('reads the real project name from Compose config JSON, including .env COMPOSE_PROJECT_NAME', async () => {
+    const root = tempDir();
+    const dir = path.join(root, 'from-env');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(
+      path.join(dir, 'compose.yaml'),
+      'services:\n  api:\n    image: nginx\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      'COMPOSE_PROJECT_NAME=cddt-desde-env\n'
+    );
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    bin.write(
+      'docker',
+      `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
+if (args[0] === 'compose' && args[1] === 'version') {
+  process.stdout.write('2.29.1\\n');
+  process.exit(0);
+}
+let envName = null;
+try {
+  const envText = fs.readFileSync(path.join(process.cwd(), '.env'), 'utf8');
+  for (const line of envText.split(/\\r?\\n/)) {
+    const match = /^COMPOSE_PROJECT_NAME=(.*)$/.exec(line.trim());
+    if (match) envName = match[1];
+  }
+} catch {}
+if (args.includes('config') && args.includes('--format') && args.includes('json')) {
+  process.stdout.write(JSON.stringify({
+    ...(envName ? { name: envName } : {}),
+    services: { api: {}, db: {} },
+  }));
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    useFakeBin(bin);
+
+    const result = await findComposeFile(dir, { kind: 'plugin' });
+
+    expect(result).toEqual({
+      path: path.join(dir, 'compose.yaml'),
+      dir: path.resolve(dir),
+      filename: 'compose.yaml',
+      projectName: 'cddt-desde-env',
+      services: ['api', 'db'],
+      error: null,
+    });
+    const configCalls = readJsonLines(logPath).filter((call) =>
+      call.args.includes('config')
+    );
+    expect(configCalls).toHaveLength(1);
+    expect(configCalls[0].args).toEqual([
+      'compose',
+      '-f',
+      path.join(dir, 'compose.yaml'),
+      'config',
+      '--format',
+      'json',
+    ]);
+    expect(configCalls[0].cwd).toBe(fs.realpathSync(dir));
+  });
+
+  test('falls back to YAML name and config --services when config --format json fails', async () => {
+    const root = tempDir();
+    const dir = path.join(root, 'fallback-project');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(
+      path.join(dir, 'compose.yaml'),
+      'name: yaml-name\nservices: {}\n'
+    );
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    writeConfigDocker(bin, {
+      logPath,
+      jsonFailure: { code: 1, stderr: 'unknown flag: --format\n' },
+      services: 'db\nweb\n',
+    });
+    useFakeBin(bin);
+
+    const result = await findComposeFile(dir, { kind: 'plugin' });
+
+    expect(result.projectName).toBe('yaml-name');
+    expect(result.services).toEqual(['db', 'web']);
+    expect(result.error).toBeNull();
+    const configCalls = readJsonLines(logPath).filter((call) =>
+      call.args.includes('config')
+    );
+    expect(configCalls).toHaveLength(2);
+    expect(configCalls[0].args.slice(-3)).toEqual([
+      'config',
+      '--format',
+      'json',
+    ]);
+    expect(configCalls[1].args.slice(-2)).toEqual(['config', '--services']);
+  });
+
+  test('falls back to config --services when config --format json returns invalid JSON', async () => {
+    const root = tempDir();
+    const dir = path.join(root, 'invalid-json-project');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(
+      path.join(dir, 'compose.yaml'),
+      'name: yaml-name\nservices: {}\n'
+    );
+    const logPath = path.join(root, 'calls.log');
+    const bin = fakeBin();
+    writeConfigDocker(bin, {
+      logPath,
+      json: 'not json',
+      services: 'api\n',
+    });
+    useFakeBin(bin);
+
+    const result = await findComposeFile(dir, { kind: 'plugin' });
+
+    expect(result.projectName).toBe('yaml-name');
+    expect(result.services).toEqual(['api']);
+    expect(result.error).toBeNull();
+    const configCalls = readJsonLines(logPath).filter((call) =>
+      call.args.includes('config')
+    );
+    expect(configCalls).toHaveLength(2);
+    expect(configCalls[1].args.slice(-2)).toEqual(['config', '--services']);
   });
 
   test('returns null when no Compose file exists or the directory is missing', async () => {
@@ -441,7 +620,7 @@ describe('findComposeFile', () => {
     }
   );
 
-  test('times out config --services and still returns the project', async () => {
+  test('times out the primary config probe and still returns the project without waiting again', async () => {
     const root = tempDir();
     const dir = path.join(root, 'slow-project');
     fs.mkdirSync(dir);
@@ -458,6 +637,15 @@ describe('findComposeFile', () => {
     expect(result).not.toBeNull();
     expect(result.services).toEqual([]);
     expect(result.error).toMatch(/timed out/i);
+    const configCalls = readJsonLines(logPath).filter((call) =>
+      call.args.includes('config')
+    );
+    expect(configCalls).toHaveLength(1);
+    expect(configCalls[0].args.slice(-3)).toEqual([
+      'config',
+      '--format',
+      'json',
+    ]);
   });
 
   test('supports the standalone binary when kind is standalone', async () => {
@@ -470,7 +658,7 @@ describe('findComposeFile', () => {
     writeConfigDocker(bin, {
       name: 'docker-compose',
       logPath,
-      stdout: 'api\nworker\n',
+      json: { services: { api: {}, worker: {} } },
     });
     useFakeBin(bin);
 
@@ -484,7 +672,8 @@ describe('findComposeFile', () => {
       '-f',
       path.join(dir, 'docker-compose.yml'),
       'config',
-      '--services',
+      '--format',
+      'json',
     ]);
   });
 
@@ -599,6 +788,30 @@ function makeDiskProject(fixture, overrides = {}) {
   };
 }
 
+function makeRememberedDiskProject(fixture, overrides = {}) {
+  return {
+    source: 'disk',
+    identity: 'label',
+    name: 'shop',
+    workingDir: fixture.workDir,
+    configFiles: [fixture.file1, fixture.file2],
+    environmentFiles: [fixture.env1],
+    file: {
+      path: fixture.file1,
+      dir: fixture.workDir,
+      filename: 'compose.yaml',
+      projectName: 'shop',
+      services: ['web'],
+      error: null,
+    },
+    services: ['web'],
+    error: null,
+    containers: [],
+    realPath: fixture.file1,
+    ...overrides,
+  };
+}
+
 describe('resolveComposeTarget', () => {
   test('accepts a valid label project with envFiles or environmentFiles', () => {
     const fixture = makeProjectFixture();
@@ -608,6 +821,7 @@ describe('resolveComposeTarget', () => {
       ok: true,
       reason: '',
       source: 'label',
+      identity: 'label',
       projectName: 'shop',
       workingDir: fixture.workDir,
       configFiles: [fixture.file1, fixture.file2],
@@ -660,6 +874,7 @@ describe('resolveComposeTarget', () => {
     '_leading',
     'shop\n',
     'shop\u001b[31m',
+    '\u001b[31mshop',
   ])('rejects hostile project name %p', (name) => {
     const fixture = makeProjectFixture();
     const project = makeLabelProject(fixture, { name });
@@ -740,6 +955,13 @@ describe('resolveComposeTarget', () => {
         makeLabelProject(fixture, { envFiles: ['/definitely/not/here/.env'] })
       )
     ).toMatchObject({ ok: false, reason: 'invalid-env-file' });
+    expect(
+      resolveComposeTarget(
+        makeLabelProject(fixture, {
+          envFiles: [`${fixture.env1}\u0007`],
+        })
+      )
+    ).toMatchObject({ ok: false, reason: 'invalid-env-file' });
   });
 
   test('accepts a disk project even when its config has services/error', () => {
@@ -750,6 +972,7 @@ describe('resolveComposeTarget', () => {
       ok: true,
       reason: '',
       source: 'disk',
+      identity: 'file',
       projectName: 'blog',
       workingDir: fixture.workDir,
       configFiles: [fixture.file1],
@@ -768,11 +991,72 @@ describe('resolveComposeTarget', () => {
     expect(resolveComposeTarget(project)).toMatchObject({
       ok: true,
       source: 'disk',
+      identity: 'file',
       projectName: 'blog',
       workingDir: fixture.workDir,
       configFiles: [fixture.file1],
     });
   });
+
+  test('accepts a remembered disk project with the full label identity', () => {
+    const fixture = makeProjectFixture();
+    const project = makeRememberedDiskProject(fixture);
+
+    expect(resolveComposeTarget(project)).toEqual({
+      ok: true,
+      reason: '',
+      source: 'disk',
+      identity: 'label',
+      projectName: 'shop',
+      workingDir: fixture.workDir,
+      configFiles: [fixture.file1, fixture.file2],
+      envFiles: [fixture.env1],
+    });
+  });
+
+  test.each([
+    ['control name', { name: '\u001b[31mshop' }, 'invalid-name'],
+    ['bad name', { name: 'bad name' }, 'invalid-name'],
+    ['missing name', { name: '' }, 'invalid-name'],
+    ['relative working dir', { workingDir: 'relative/dir' }, 'invalid-working-dir'],
+    [
+      'control working dir',
+      { workingDir: '/tmp/shop\n' },
+      'invalid-working-dir',
+    ],
+    ['empty config files', { configFiles: [] }, 'invalid-config-file'],
+    [
+      'missing config file',
+      { configFiles: ['/definitely/not/here/compose.yaml'] },
+      'invalid-config-file',
+    ],
+    [
+      'control config file',
+      { configFiles: [`/tmp/compose.yaml\u001b[31m`] },
+      'invalid-config-file',
+    ],
+    [
+      'missing env file',
+      { environmentFiles: ['/definitely/not/here/.env'] },
+      'invalid-env-file',
+    ],
+    [
+      'control env file',
+      { environmentFiles: [`/tmp/.env\u0007`] },
+      'invalid-env-file',
+    ],
+  ])(
+    'rejects a remembered disk project with %s without falling back to default disk',
+    (_label, overrides, reason) => {
+      const fixture = makeProjectFixture();
+      const project = makeRememberedDiskProject(fixture, overrides);
+      expect(resolveComposeTarget(project)).toMatchObject({
+        ok: false,
+        reason,
+      });
+      expect(planComposeAction(project, 'up')).toEqual({ ok: false, reason });
+    }
+  );
 
   test('rejects disk projects with relative or missing files or dirs', () => {
     const fixture = makeProjectFixture();
@@ -890,6 +1174,97 @@ describe('planComposeAction', () => {
     expect(plan.steps[0].cwd).toBe(fixture.workDir);
   });
 
+  test('plans a default disk project without -p or env files even when extra fields exist', () => {
+    const fixture = makeProjectFixture();
+    const project = makeDiskProject(fixture, {
+      identity: 'file',
+      workingDir: fixture.workDir,
+      environmentFiles: [fixture.env1],
+      envFiles: [fixture.env1],
+    });
+
+    const plan = planComposeAction(project, 'up');
+
+    expect(plan.ok).toBe(true);
+    expect(plan.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-f',
+      fixture.file1,
+      'up',
+      '-d',
+    ]);
+    expect(plan.steps[0].spawnArgs).not.toContain('-p');
+    expect(plan.steps[0].spawnArgs).not.toContain('--env-file');
+    expect(plan.steps[0].cwd).toBe(fixture.workDir);
+  });
+
+  test('plans a remembered disk project with the exact label identity', () => {
+    const fixture = makeProjectFixture();
+    const project = makeRememberedDiskProject(fixture);
+
+    const plan = planComposeAction(project, 'up');
+
+    expect(plan.ok).toBe(true);
+    expect(plan.steps[0]).toEqual({
+      action: 'up',
+      args: ['up', '-d'],
+      command: 'docker',
+      spawnArgs: [
+        'compose',
+        '-p',
+        'shop',
+        '-f',
+        fixture.file1,
+        '-f',
+        fixture.file2,
+        '--env-file',
+        fixture.env1,
+        'up',
+        '-d',
+      ],
+      display: `docker compose -p shop -f ${fixture.file1} -f ${fixture.file2} --env-file ${fixture.env1} up -d`,
+      cwd: fixture.workDir,
+      target: resolveComposeTarget(project),
+    });
+    expect(plan.commands).toEqual([plan.steps[0].display]);
+  });
+
+  test('plans down, restart and rebuild for a remembered disk project with the label identity', () => {
+    const fixture = makeProjectFixture();
+    const project = makeRememberedDiskProject(fixture);
+
+    for (const action of ['down', 'restart', 'rebuild']) {
+      const plan = planComposeAction(project, action);
+      expect(plan.ok).toBe(true);
+      for (const step of plan.steps) {
+        expect(step.spawnArgs.slice(0, 8)).toEqual([
+          'compose',
+          '-p',
+          'shop',
+          '-f',
+          fixture.file1,
+          '-f',
+          fixture.file2,
+          '--env-file',
+        ]);
+        expect(step.spawnArgs[8]).toBe(fixture.env1);
+        expect(step.cwd).toBe(fixture.workDir);
+      }
+    }
+  });
+
+  test('rejects an invalid remembered disk identity without falling back to default disk', () => {
+    const fixture = makeProjectFixture();
+    const project = makeRememberedDiskProject(fixture, {
+      name: '\u001b[31mshop',
+    });
+
+    expect(planComposeAction(project, 'up')).toEqual({
+      ok: false,
+      reason: 'invalid-name',
+    });
+  });
+
   test('uses the standalone executable when requested', () => {
     const fixture = makeProjectFixture();
     const project = makeLabelProject(fixture);
@@ -918,7 +1293,11 @@ describe('planComposeAction', () => {
 
   test('never includes destructive flags in any action for label or disk projects', () => {
     const fixture = makeProjectFixture();
-    const projects = [makeLabelProject(fixture), makeDiskProject(fixture)];
+    const projects = [
+      makeLabelProject(fixture),
+      makeDiskProject(fixture),
+      makeRememberedDiskProject(fixture),
+    ];
     const forbiddenTokens = ['-v', '--volumes', '--remove-orphans', '--rmi'];
     const forbiddenText = [
       ' -v ',
@@ -1111,6 +1490,85 @@ process.stdin.on('end', () => {
     expect(logged.progress).toBe('plain');
     expect(logged.stdin).toBe('');
     expect(logged.fd0).toBe('/dev/null');
+  });
+
+  test('spawns a remembered disk project with the full label identity', async () => {
+    const fixture = makeProjectFixture();
+    const logPath = path.join(fixture.root, 'run.json');
+    const bin = fakeBin();
+    bin.write(
+      'docker',
+      `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+  args: process.argv.slice(2),
+  cwd: process.cwd(),
+}));
+process.stdout.write('done\\n');
+`
+    );
+    useFakeBin(bin);
+
+    const lines = [];
+    const result = await runCompose(['up', '-d'], {
+      project: makeRememberedDiskProject(fixture),
+      onLine: (line) => lines.push(line),
+    });
+
+    expect(result).toEqual({ code: 0, cancelled: false });
+    expect(lines).toEqual(['done']);
+    const logged = JSON.parse(fs.readFileSync(logPath, 'utf8'));
+    expect(logged.args).toEqual([
+      'compose',
+      '-p',
+      'shop',
+      '-f',
+      fixture.file1,
+      '-f',
+      fixture.file2,
+      '--env-file',
+      fixture.env1,
+      'up',
+      '-d',
+    ]);
+    expect(logged.cwd).toBe(fixture.workDir);
+  });
+
+  test('spawns a default disk project without -p or env files', async () => {
+    const fixture = makeProjectFixture();
+    const logPath = path.join(fixture.root, 'run.json');
+    const bin = fakeBin();
+    bin.write(
+      'docker',
+      `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+  args: process.argv.slice(2),
+  cwd: process.cwd(),
+}));
+process.stdout.write('done\\n');
+`
+    );
+    useFakeBin(bin);
+
+    const result = await runCompose(['up', '-d'], {
+      project: makeDiskProject(fixture, {
+        identity: 'file',
+        workingDir: fixture.workDir,
+        environmentFiles: [fixture.env1],
+      }),
+    });
+
+    expect(result).toEqual({ code: 0, cancelled: false });
+    const logged = JSON.parse(fs.readFileSync(logPath, 'utf8'));
+    expect(logged.args).toEqual([
+      'compose',
+      '-f',
+      fixture.file1,
+      'up',
+      '-d',
+    ]);
+    expect(logged.cwd).toBe(fixture.workDir);
   });
 
   test('returns cancelled without spawning when the signal is already aborted', async () => {

@@ -23,6 +23,62 @@ function sameDiskList(previous, next) {
 }
 
 /**
+ * Record the raw identity of every label project seen during the session.
+ * Identities are kept in memory only, never deleted when labels disappear,
+ * and updated with the latest non-empty values.
+ *
+ * @param {Map<string, Object>} store
+ * @param {Array<Object>} labelProjects
+ * @returns {Array<Object>}
+ */
+function rememberLabelIdentities(store, labelProjects) {
+  for (const project of labelProjects) {
+    if (project === null || typeof project !== 'object') continue;
+    const rawName = project.name;
+    if (typeof rawName !== 'string' || rawName.length === 0) continue;
+
+    const existing = store.get(rawName);
+    const next = existing
+      ? {
+          ...existing,
+          configFiles: existing.configFiles.slice(),
+          environmentFiles: existing.environmentFiles.slice(),
+        }
+      : {
+          name: rawName,
+          workingDir: null,
+          configFiles: [],
+          environmentFiles: [],
+        };
+    next.name = rawName;
+
+    if (
+      typeof project.workingDir === 'string' &&
+      project.workingDir.length > 0
+    ) {
+      next.workingDir = project.workingDir;
+    }
+    if (Array.isArray(project.configFiles)) {
+      const files = project.configFiles.filter(
+        (entry) => typeof entry === 'string' && entry.length > 0
+      );
+      if (files.length > 0) next.configFiles = files.slice();
+    }
+    if (Array.isArray(project.environmentFiles)) {
+      const envFiles = project.environmentFiles.filter(
+        (entry) => typeof entry === 'string' && entry.length > 0
+      );
+      if (envFiles.length > 0) next.environmentFiles = envFiles.slice();
+    }
+
+    // Re-insert so the most recently seen identity comes last.
+    store.delete(rawName);
+    store.set(rawName, next);
+  }
+  return Array.from(store.values());
+}
+
+/**
  * Deriva los proyectos de la lista de contenedores y gestiona los plegados.
  * Al entrar en la vista descubre además los proyectos presentes en el
  * directorio actual y en los working_dir conocidos (no en cada ciclo).
@@ -65,6 +121,13 @@ export function useProjects(containers, health, options = {}) {
   const labelProjectsRef = useRef(labelProjects);
   labelProjectsRef.current = labelProjects;
 
+  const rememberedRef = useRef(null);
+  if (rememberedRef.current === null) rememberedRef.current = new Map();
+  const rememberedProjects = useMemo(
+    () => rememberLabelIdentities(rememberedRef.current, labelProjects),
+    [labelProjects]
+  );
+
   const mountedRef = useRef(true);
   const requestIdRef = useRef(0);
 
@@ -94,7 +157,14 @@ export function useProjects(containers, health, options = {}) {
 
     let next = null;
     try {
-      const result = await discoverDiskProjects(labelProjectsRef.current, cwd);
+      const remembered = rememberedRef.current
+        ? Array.from(rememberedRef.current.values())
+        : [];
+      const result = await discoverDiskProjects(
+        labelProjectsRef.current,
+        cwd,
+        remembered
+      );
       const merged = Array.isArray(result?.merged) ? result.merged : [];
       next = merged.filter(
         (project) =>
@@ -122,8 +192,8 @@ export function useProjects(containers, health, options = {}) {
   }, [active, refreshDiskProjects]);
 
   const projects = useMemo(
-    () => mergeProjectLists(labelProjects, diskProjects),
-    [labelProjects, diskProjects]
+    () => mergeProjectLists(labelProjects, diskProjects, rememberedProjects),
+    [labelProjects, diskProjects, rememberedProjects]
   );
 
   const summaries = useMemo(() => {

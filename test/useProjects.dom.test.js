@@ -7,7 +7,7 @@ import path from 'node:path';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useProjects } from '../src/hooks/useProjects.js';
 import { STRINGS } from '../src/helpers/strings.js';
-import { resetComposeAvailabilityCache } from '../src/helpers/composeService.js';
+import { resetComposeAvailabilityCache, planComposeAction } from '../src/helpers/composeService.js';
 import { createFakeDockerEnv } from './support/fakeDocker.js';
 
 const cleanups = [];
@@ -64,6 +64,16 @@ if (entry.error) {
   process.exit(1);
 }
 const services = Array.isArray(entry.services) ? entry.services : [];
+if (args.includes('--format') && args.includes('json')) {
+  const payload = {};
+  if (typeof entry.projectName === 'string' && entry.projectName.length > 0) {
+    payload.name = entry.projectName;
+  }
+  payload.services = {};
+  for (const service of services) payload.services[service] = {};
+  process.stdout.write(JSON.stringify(payload));
+  process.exit(0);
+}
 process.stdout.write(services.join('\\n') + (services.length > 0 ? '\\n' : ''));
 `
   );
@@ -103,6 +113,9 @@ function writeCompose(
 const LABEL = {
   project: 'com.docker.compose.project',
   service: 'com.docker.compose.service',
+  workingDir: 'com.docker.compose.project.working_dir',
+  configFiles: 'com.docker.compose.project.config_files',
+  environmentFile: 'com.docker.compose.project.environment_file',
 };
 
 const composeLabels = (project, service) => ({
@@ -110,11 +123,11 @@ const composeLabels = (project, service) => ({
   [LABEL.service]: service,
 });
 
-const makeContainer = (id, name, state, project, service) => ({
+const makeContainer = (id, name, state, project, service, extra = {}) => ({
   id,
   name,
   state,
-  labels: project ? composeLabels(project, service) : {},
+  labels: project ? { ...composeLabels(project, service), ...extra } : {},
 });
 
 const makeVerdict = (code, level = 'ok') => ({
@@ -821,6 +834,342 @@ describe('useProjects disk discovery', () => {
       .filter((call) => call.args.includes('config'));
     expect(configCalls).toHaveLength(1);
     expect(configCalls[0].cwd).toBe(dir);
+  });
+
+  test('remembers a label project outside cwd across down and plans up with its real identity', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const work = tempDir();
+    const file1 = writeCompose(work, { name: 'shop' });
+    const file2 = path.join(work, 'compose.override.yaml');
+    const env = path.join(work, '.env');
+    fs.writeFileSync(file2, 'services: {}\n');
+    fs.writeFileSync(env, 'A=1\n');
+    fake.setCompose(file1, { services: ['api', 'db'] });
+    const options = { active: true, cwd };
+    const labels = {
+      [LABEL.workingDir]: work,
+      [LABEL.configFiles]: `${file1},${file2}`,
+      [LABEL.environmentFile]: env,
+    };
+    const container = makeContainer(
+      'shop-api',
+      'shop-api-1',
+      'running',
+      'shop',
+      'api',
+      labels
+    );
+
+    const { result, rerender } = renderProjects({
+      containers: [container],
+      health: new Map([['shop-api', makeVerdict('running', 'ok')]]),
+      options,
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+      expect(result.current.discovering).toBe(false);
+    });
+    expect(result.current.projects).toHaveLength(1);
+    expect(result.current.projects[0].source).not.toBe('disk');
+
+    await act(async () => {
+      await result.current.refreshDiskProjects();
+    });
+    expect(result.current.projects).toHaveLength(1);
+    expect(result.current.projects[0].source).not.toBe('disk');
+
+    const configCallsBeforeDown = fake
+      .calls()
+      .filter((call) => call.args.includes('config')).length;
+    expect(configCallsBeforeDown).toBeGreaterThanOrEqual(2);
+
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(
+      fake.calls().filter((call) => call.args.includes('config')).length
+    ).toBe(configCallsBeforeDown);
+
+    expect(result.current.projects).toHaveLength(1);
+    const project = result.current.projects[0];
+    expect(project).toMatchObject({
+      name: 'shop',
+      source: 'disk',
+      identity: 'label',
+      hasContainers: false,
+      workingDir: work,
+      configFiles: [file1, file2],
+      environmentFiles: [env],
+      containers: [],
+      services: ['api', 'db'],
+      error: null,
+    });
+    expect(result.current.summaries.get('shop')).toMatchObject({
+      state: 'never',
+      headline: STRINGS.projects.summary.never(),
+    });
+    expect(result.current.rows.map((row) => row.kind)).toEqual([
+      'separator',
+      'project',
+      'project-detail',
+    ]);
+
+    const plan = planComposeAction(project, 'up');
+    expect(plan.ok).toBe(true);
+    expect(plan.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-p',
+      'shop',
+      '-f',
+      file1,
+      '-f',
+      file2,
+      '--env-file',
+      env,
+      'up',
+      '-d',
+    ]);
+    expect(plan.steps[0].display).toBe(
+      `docker compose -p shop -f ${file1} -f ${file2} --env-file ${env} up -d`
+    );
+    expect(plan.steps[0].cwd).toBe(work);
+  });
+
+  test('remembers a label project in cwd across down and plans up with its real identity', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const file1 = writeCompose(cwd, { name: 'shop' });
+    const file2 = path.join(cwd, 'compose.override.yaml');
+    const env = path.join(cwd, '.env');
+    fs.writeFileSync(file2, 'services: {}\n');
+    fs.writeFileSync(env, 'A=1\n');
+    fake.setCompose(file1, { services: ['api', 'db'] });
+    const options = { active: true, cwd };
+    const labels = {
+      [LABEL.workingDir]: cwd,
+      [LABEL.configFiles]: `${file1},${file2}`,
+      [LABEL.environmentFile]: env,
+    };
+    const container = makeContainer(
+      'shop-api',
+      'shop-api-1',
+      'running',
+      'shop',
+      'api',
+      labels
+    );
+
+    const { result, rerender } = renderProjects({
+      containers: [container],
+      health: new Map([['shop-api', makeVerdict('running', 'ok')]]),
+      options,
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+      expect(result.current.discovering).toBe(false);
+    });
+
+    await act(async () => {
+      await result.current.refreshDiskProjects();
+    });
+    const configCallsBeforeDown = fake
+      .calls()
+      .filter((call) => call.args.includes('config')).length;
+
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(
+      fake.calls().filter((call) => call.args.includes('config')).length
+    ).toBe(configCallsBeforeDown);
+    expect(result.current.projects).toHaveLength(1);
+    const project = result.current.projects[0];
+    expect(project).toMatchObject({
+      name: 'shop',
+      source: 'disk',
+      identity: 'label',
+      workingDir: cwd,
+      configFiles: [file1, file2],
+      environmentFiles: [env],
+      services: ['api', 'db'],
+    });
+    const plan = planComposeAction(project, 'up');
+    expect(plan.ok).toBe(true);
+    expect(plan.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-p',
+      'shop',
+      '-f',
+      file1,
+      '-f',
+      file2,
+      '--env-file',
+      env,
+      'up',
+      '-d',
+    ]);
+    expect(plan.steps[0].cwd).toBe(cwd);
+  });
+
+  test('keeps remembered identity values when later labels omit them and updates with newer values', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const work = tempDir();
+    const file1 = writeCompose(work, { name: 'shop' });
+    const file2 = path.join(work, 'compose.override.yaml');
+    const env1 = path.join(work, '.env');
+    const env2 = path.join(work, '.env.production');
+    fs.writeFileSync(file2, 'services: {}\n');
+    fs.writeFileSync(env1, 'A=1\n');
+    fs.writeFileSync(env2, 'A=2\n');
+    fake.setCompose(file1, { services: ['api'] });
+    const options = { active: true, cwd };
+    const fullLabels = {
+      [LABEL.workingDir]: work,
+      [LABEL.configFiles]: `${file1},${file2}`,
+      [LABEL.environmentFile]: env1,
+    };
+    const withPaths = makeContainer(
+      'shop-api',
+      'shop-api-1',
+      'running',
+      'shop',
+      'api',
+      fullLabels
+    );
+    const withoutPaths = makeContainer(
+      'shop-api',
+      'shop-api-1',
+      'running',
+      'shop',
+      'api'
+    );
+    const withNewerEnv = makeContainer(
+      'shop-api',
+      'shop-api-1',
+      'running',
+      'shop',
+      'api',
+      {
+        [LABEL.workingDir]: work,
+        [LABEL.configFiles]: `${file1},${file2}`,
+        [LABEL.environmentFile]: env2,
+      }
+    );
+
+    const { result, rerender } = renderProjects({
+      containers: [withPaths],
+      health: new Map([['shop-api', makeVerdict('running', 'ok')]]),
+      options,
+    });
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+      expect(result.current.discovering).toBe(false);
+    });
+
+    act(() => {
+      rerender({
+        containers: [withoutPaths],
+        health: new Map([['shop-api', makeVerdict('running', 'ok')]]),
+        options,
+      });
+    });
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+
+    expect(result.current.projects[0]).toMatchObject({
+      name: 'shop',
+      identity: 'label',
+      workingDir: work,
+      configFiles: [file1, file2],
+      environmentFiles: [env1],
+    });
+
+    act(() => {
+      rerender({
+        containers: [withNewerEnv],
+        health: new Map([['shop-api', makeVerdict('running', 'ok')]]),
+        options,
+      });
+    });
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+
+    expect(result.current.projects[0]).toMatchObject({
+      name: 'shop',
+      identity: 'label',
+      workingDir: work,
+      configFiles: [file1, file2],
+      environmentFiles: [env2],
+    });
+  });
+
+  test('scans a remembered working_dir on manual refresh after labels appear', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const work = tempDir();
+    const file = writeCompose(work, { name: 'shop' });
+    fake.setCompose(file, { services: ['web'] });
+    const options = { active: true, cwd };
+    const container = makeContainer(
+      'shop-api',
+      'shop-api-1',
+      'running',
+      'shop',
+      'api',
+      {
+        [LABEL.workingDir]: work,
+        [LABEL.configFiles]: file,
+      }
+    );
+
+    const { result, rerender } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options,
+    });
+    await waitFor(() => {
+      expect(result.current.discovering).toBe(false);
+    });
+    expect(result.current.diskProjects).toEqual([]);
+
+    act(() => {
+      rerender({
+        containers: [container],
+        health: new Map([['shop-api', makeVerdict('running', 'ok')]]),
+        options,
+      });
+    });
+    await act(async () => {
+      await result.current.refreshDiskProjects();
+    });
+    expect(result.current.diskProjects).toHaveLength(1);
+    expect(result.current.projects[0].source).not.toBe('disk');
+
+    act(() => {
+      rerender({ containers: [], health: new Map(), options });
+    });
+    expect(result.current.projects).toHaveLength(1);
+    expect(result.current.projects[0]).toMatchObject({
+      name: 'shop',
+      source: 'disk',
+      identity: 'label',
+      workingDir: work,
+      configFiles: [file],
+    });
   });
 
   test('restores PATH after the fake docker environment is cleaned up', () => {

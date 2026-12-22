@@ -16,6 +16,8 @@ import {
 import {
   terminateActiveComposeProcessesSync,
   resetComposeAvailabilityCache,
+  resolveComposeTarget,
+  planComposeAction,
 } from '../src/helpers/composeService.js';
 import { createFakeDockerEnv } from './support/fakeDocker.js';
 import { STRINGS } from '../src/helpers/strings.js';
@@ -119,6 +121,16 @@ if (entry.error) {
   process.exit(1);
 }
 const services = Array.isArray(entry.services) ? entry.services : [];
+if (args.includes('--format') && args.includes('json')) {
+  const payload = {};
+  if (typeof entry.projectName === 'string' && entry.projectName.length > 0) {
+    payload.name = entry.projectName;
+  }
+  payload.services = {};
+  for (const service of services) payload.services[service] = {};
+  process.stdout.write(JSON.stringify(payload));
+  process.exit(0);
+}
 process.stdout.write(services.join('\\n') + (services.length > 0 ? '\\n' : ''));
 `
   );
@@ -173,30 +185,30 @@ describe('extractProjectInfo', () => {
       workingDir: '/srv/shop',
       configFiles: [
         '/srv/shop/compose.yaml',
-        '/srv/shop/compose.override.yaml',
+        ' /srv/shop/compose.override.yaml',
       ],
-      environmentFiles: ['/srv/shop/.env', '/srv/shop/.env.local'],
+      environmentFiles: ['/srv/shop/.env', ' /srv/shop/.env.local'],
       containerNumber: 2,
     });
   });
 
-  test('parses comma-separated config files, trimming and dropping blanks', () => {
+  test('parses comma-separated config files, dropping only blank entries and keeping raw values', () => {
     const info = extractProjectInfo({
       [LABEL.project]: 'shop',
       [LABEL.configFiles]: ' /a.yml , ,/b.yml,   , /c.yml ',
     });
-    expect(info.configFiles).toEqual(['/a.yml', '/b.yml', '/c.yml']);
+    expect(info.configFiles).toEqual([' /a.yml ', '/b.yml', ' /c.yml ']);
   });
 
-  test('parses comma-separated environment files, trimming, sanitizing and dropping blanks', () => {
+  test('parses comma-separated environment files, dropping only blank entries and keeping raw values', () => {
     const info = extractProjectInfo({
       [LABEL.project]: 'shop',
       [LABEL.environmentFile]:
         ' /srv/shop/.env , ,\x1b[31m/srv/shop/.env.local\x1b[0m,   ',
     });
     expect(info.environmentFiles).toEqual([
-      '/srv/shop/.env',
-      '/srv/shop/.env.local',
+      ' /srv/shop/.env ',
+      '\x1b[31m/srv/shop/.env.local\x1b[0m',
     ]);
   });
 
@@ -279,7 +291,7 @@ describe('extractProjectInfo', () => {
     });
   });
 
-  test('removes terminal control sequences and trims whitespace', () => {
+  test('preserves raw project name, workingDir and file paths while keeping service display-safe', () => {
     const info = extractProjectInfo({
       [LABEL.project]: '  \x1b[31mshop\x1b[0m  ',
       [LABEL.service]: '\x1b[1mdb\x07',
@@ -289,11 +301,11 @@ describe('extractProjectInfo', () => {
       [LABEL.containerNumber]: '\x1b[31m2\x1b[0m',
     });
     expect(info).toEqual({
-      project: 'shop',
+      project: '  \x1b[31mshop\x1b[0m  ',
       service: 'db',
-      workingDir: '/srv/shop',
-      configFiles: ['/srv/shop/a.yml'],
-      environmentFiles: ['/srv/shop/.env'],
+      workingDir: '/srv/\x1b[2Jshop ',
+      configFiles: ['/srv/\x1b]8;;http://evil\x07shop/a.yml'],
+      environmentFiles: ['/srv/\x1b[2Jshop/.env'],
       containerNumber: 2,
     });
   });
@@ -437,6 +449,48 @@ describe('groupByProject', () => {
     ]);
   });
 
+  test('groups by raw project name so control characters never collide with a real project', () => {
+    const spoofed = makeContainer(
+      'id-spoof',
+      'spoof-api',
+      'running',
+      labels('\x1b[31mshop\x1b[0m', 'api')
+    );
+    const real = makeContainer(
+      'id-real',
+      'real-api',
+      'running',
+      labels('shop', 'api')
+    );
+    const result = groupByProject([spoofed, real]);
+    expect(result.projects.map((p) => p.name)).toEqual([
+      '\x1b[31mshop\x1b[0m',
+      'shop',
+    ]);
+    expect(result.projects[0].containers).toEqual([spoofed]);
+    expect(result.projects[1].containers).toEqual([real]);
+  });
+
+  test('keeps raw workingDir, configFiles and environmentFiles from labels', () => {
+    const container = makeContainer(
+      'id-raw',
+      'p-api',
+      'running',
+      labels('p', 'api', {
+        [LABEL.workingDir]: '/srv/p ',
+        [LABEL.configFiles]: ' /srv/p/compose.yaml , /srv/p/extra.yaml',
+        [LABEL.environmentFile]: '/srv/p/.env\x07',
+      })
+    );
+    const result = groupByProject([container]);
+    expect(result.projects[0].workingDir).toBe('/srv/p ');
+    expect(result.projects[0].configFiles).toEqual([
+      ' /srv/p/compose.yaml ',
+      ' /srv/p/extra.yaml',
+    ]);
+    expect(result.projects[0].environmentFiles).toEqual(['/srv/p/.env\x07']);
+  });
+
   test('takes workingDir, configFiles and environmentFiles from the first container that has them', () => {
     const first = makeContainer('id-1', 'one', 'running', labels('p', 'one'));
     const second = makeContainer(
@@ -463,7 +517,7 @@ describe('groupByProject', () => {
     expect(result.projects[0].workingDir).toBe('/srv/p');
     expect(result.projects[0].configFiles).toEqual([
       '/srv/p/compose.yaml',
-      '/srv/p/extra.yaml',
+      ' /srv/p/extra.yaml',
     ]);
     expect(result.projects[0].environmentFiles).toEqual(['/srv/p/.env']);
   });
@@ -1071,6 +1125,7 @@ describe('discoverDiskProjects', () => {
       name: 'alpha',
       source: 'disk',
       hasContainers: false,
+      identity: 'file',
       file: {
         path: chosen,
         dir,
@@ -1123,7 +1178,7 @@ describe('discoverDiskProjects', () => {
     ).toHaveLength(2);
   });
 
-  test('dedupes a label project when its config file reaches the same file through a symlink', async () => {
+  test('returns the disk project even when a label project matches its file through a symlink; merge hides it', async () => {
     const fake = setupFakeDocker();
     const real = tempDir();
     const file = writeCompose(real, { name: 'alpha' });
@@ -1137,11 +1192,21 @@ describe('discoverDiskProjects', () => {
     });
 
     const { merged } = await discoverDiskProjects([label], real);
+    const disks = merged.filter((project) => project.source === 'disk');
 
-    expect(merged).toEqual([label]);
+    expect(merged[0]).toBe(label);
+    expect(disks).toHaveLength(1);
+    expect(disks[0]).toMatchObject({
+      name: 'alpha',
+      source: 'disk',
+      identity: 'file',
+      realPath: file,
+    });
+    expect(mergeProjectLists([label], disks)).toEqual([label]);
+    expect(mergeProjectLists([], disks)).toEqual(disks);
   });
 
-  test('dedupes by canonical working_dir and project name when label config files are missing', async () => {
+  test('returns the disk project even when a label matches its canonical working_dir and name', async () => {
     const fake = setupFakeDocker();
     const real = tempDir();
     const file = writeCompose(real, { name: 'alpha' });
@@ -1152,8 +1217,82 @@ describe('discoverDiskProjects', () => {
     const label = labelProject('alpha', { workingDir: link, configFiles: [] });
 
     const { merged } = await discoverDiskProjects([label], real);
+    const disks = merged.filter((project) => project.source === 'disk');
 
-    expect(merged).toEqual([label]);
+    expect(merged[0]).toBe(label);
+    expect(disks).toHaveLength(1);
+    expect(disks[0].name).toBe('alpha');
+    expect(mergeProjectLists([label], disks)).toEqual([label]);
+    expect(mergeProjectLists([], disks)).toEqual(disks);
+  });
+
+  test('returns the disk project even when a label matches its name', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'shop' });
+    fake.setCompose(file, { services: ['web'] });
+    const label = labelProject('shop', { workingDir: dir });
+
+    const { merged } = await discoverDiskProjects([label], dir);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks).toHaveLength(1);
+    expect(disks[0].name).toBe('shop');
+    expect(mergeProjectLists([label], disks)).toEqual([label]);
+    expect(mergeProjectLists([], disks)).toEqual(disks);
+  });
+
+  test('scans remembered working_dirs when labels have disappeared', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const work = tempDir();
+    const file = writeCompose(work, { name: 'alpha' });
+    fake.setCompose(file, { services: ['web'] });
+    const remembered = [
+      {
+        name: 'alpha',
+        workingDir: work,
+        configFiles: [file],
+        environmentFiles: [],
+      },
+    ];
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+    const disks = merged.filter((project) => project.source === 'disk');
+
+    expect(disks).toHaveLength(1);
+    expect(disks[0].name).toBe('alpha');
+    expect(disks[0].workingDir).toBe(work);
+    expect(disks[0].identity).toBe('file');
+  });
+
+  test('does not mutate remembered projects and ignores invalid remembered dirs', async () => {
+    const fake = setupFakeDocker();
+    const cwd = tempDir();
+    const file = writeCompose(cwd, { name: 'alpha' });
+    fake.setCompose(file, { services: ['web'] });
+    const remembered = [
+      {
+        name: 'ctrl',
+        workingDir: `${cwd}\n`,
+        configFiles: [],
+        environmentFiles: [],
+      },
+      {
+        name: 'relative',
+        workingDir: 'relative/path',
+        configFiles: [],
+        environmentFiles: [],
+      },
+    ];
+    const snapshot = JSON.parse(JSON.stringify(remembered));
+
+    const { merged } = await discoverDiskProjects([], cwd, remembered);
+
+    expect(merged.filter((project) => project.source === 'disk')).toHaveLength(
+      1
+    );
+    expect(remembered).toEqual(snapshot);
   });
 
   test('deduplicates directories by realpath so a symlinked working_dir is scanned once', async () => {
@@ -1191,6 +1330,7 @@ describe('discoverDiskProjects', () => {
       name: 'broken',
       source: 'disk',
       hasContainers: false,
+      identity: 'file',
       services: [],
       error: 'services.web.environment.API_KEY is required',
       workingDir: dir,
@@ -1287,6 +1427,186 @@ describe('mergeProjectLists', () => {
     expect(mergeProjectLists([], [first, second])).toEqual([first]);
   });
 
+  test('hides a disk project matched through a symlinked label config file until labels disappear', () => {
+    const real = tempDir();
+    const file = writeCompose(real, { name: 'alpha' });
+    const linkParent = tempDir();
+    const link = path.join(linkParent, 'link');
+    fs.symlinkSync(real, link, 'dir');
+    const shop = label('alpha', {
+      workingDir: link,
+      configFiles: [path.join(link, 'compose.yaml')],
+    });
+    const diskProject = disk('alpha', {
+      realPath: file,
+      file: {
+        path: file,
+        dir: real,
+        filename: 'compose.yaml',
+        projectName: 'alpha',
+        services: ['web'],
+        error: null,
+      },
+    });
+
+    expect(mergeProjectLists([shop], [diskProject])).toEqual([shop]);
+    expect(mergeProjectLists([], [diskProject])).toEqual([diskProject]);
+  });
+
+  test('hides a disk project matched by canonical working_dir and name through a symlink', () => {
+    const real = tempDir();
+    const linkParent = tempDir();
+    const link = path.join(linkParent, 'link');
+    fs.symlinkSync(real, link, 'dir');
+    const shop = label('alpha', { workingDir: link, configFiles: [] });
+    const diskProject = disk('alpha', {
+      realPath: path.join(real, 'compose.yaml'),
+      workingDir: real,
+      file: {
+        path: path.join(real, 'compose.yaml'),
+        dir: real,
+        filename: 'compose.yaml',
+        projectName: 'alpha',
+        services: [],
+        error: null,
+      },
+    });
+
+    expect(mergeProjectLists([shop], [diskProject])).toEqual([shop]);
+    expect(mergeProjectLists([], [diskProject])).toEqual([diskProject]);
+  });
+
+  test('enriches a disk project from a remembered identity matched by canonical config path', () => {
+    const work = tempDir();
+    const file1 = writeCompose(work, { filename: 'compose.yaml', name: 'shop' });
+    const file2 = path.join(work, 'compose.override.yaml');
+    const env = path.join(work, '.env');
+    fs.writeFileSync(file2, 'services: {}\n');
+    fs.writeFileSync(env, 'A=1\n');
+    const diskProject = disk('raw-file-name', {
+      realPath: file1,
+      workingDir: work,
+      configFiles: [file1],
+      environmentFiles: [],
+      services: ['web', 'db'],
+      file: {
+        path: file1,
+        dir: work,
+        filename: 'compose.yaml',
+        projectName: 'raw-file-name',
+        services: ['web', 'db'],
+        error: null,
+      },
+    });
+    const remembered = [
+      {
+        name: 'shop',
+        workingDir: work,
+        configFiles: [file1, file2],
+        environmentFiles: [env],
+      },
+    ];
+    const diskSnapshot = JSON.parse(JSON.stringify(diskProject));
+    const rememberedSnapshot = JSON.parse(JSON.stringify(remembered));
+
+    const merged = mergeProjectLists([], [diskProject], remembered);
+
+    expect(merged).toEqual([
+      {
+        name: 'shop',
+        source: 'disk',
+        hasContainers: false,
+        identity: 'label',
+        file: diskProject.file,
+        services: ['web', 'db'],
+        error: null,
+        workingDir: work,
+        configFiles: [file1, file2],
+        environmentFiles: [env],
+        containers: [],
+        realPath: file1,
+      },
+    ]);
+    expect(diskProject).toEqual(diskSnapshot);
+    expect(remembered).toEqual(rememberedSnapshot);
+  });
+
+  test('enriches a disk project from a remembered identity matched by working_dir and name', () => {
+    const work = tempDir();
+    const file = writeCompose(work, { name: 'alpha' });
+    const diskProject = disk('alpha', {
+      realPath: file,
+      workingDir: work,
+      configFiles: [file],
+      file: {
+        path: file,
+        dir: work,
+        filename: 'compose.yaml',
+        projectName: 'alpha',
+        services: ['web'],
+        error: null,
+      },
+    });
+    const remembered = [
+      {
+        name: 'alpha',
+        workingDir: work,
+        configFiles: [],
+        environmentFiles: [],
+      },
+    ];
+
+    const merged = mergeProjectLists([], [diskProject], remembered);
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      name: 'alpha',
+      source: 'disk',
+      identity: 'label',
+      workingDir: work,
+      configFiles: [],
+      environmentFiles: [],
+      realPath: file,
+    });
+  });
+
+  test('hides an enriched remembered disk project while its label is still present', () => {
+    const work = tempDir();
+    const file = writeCompose(work, { name: 'shop' });
+    const env = path.join(work, '.env');
+    fs.writeFileSync(env, 'A=1\n');
+    const shop = label('shop', {
+      workingDir: work,
+      configFiles: [file],
+      environmentFiles: [env],
+    });
+    const diskProject = disk('raw-file-name', {
+      realPath: file,
+      workingDir: work,
+      configFiles: [file],
+      file: {
+        path: file,
+        dir: work,
+        filename: 'compose.yaml',
+        projectName: 'raw-file-name',
+        services: ['web'],
+        error: null,
+      },
+    });
+    const remembered = [
+      {
+        name: 'shop',
+        workingDir: work,
+        configFiles: [file],
+        environmentFiles: [env],
+      },
+    ];
+
+    expect(mergeProjectLists([shop], [diskProject], remembered)).toEqual([
+      shop,
+    ]);
+  });
+
   test('handles invalid inputs without throwing or mutating', () => {
     const shop = label('shop');
     const alpha = disk('alpha');
@@ -1303,5 +1623,136 @@ describe('mergeProjectLists', () => {
     mergeProjectLists(labelList, diskList);
     expect(labelList).toEqual([shop]);
     expect(diskList).toEqual([alpha]);
+    expect(mergeProjectLists(null, null, null)).toEqual([]);
+    expect(mergeProjectLists([shop], [alpha], 'nope')).toEqual([shop, alpha]);
+  });
+});
+
+describe('raw label security', () => {
+  function rawFixture() {
+    const dir = tempDir();
+    const file = path.join(dir, 'compose.yaml');
+    const env = path.join(dir, '.env');
+    fs.writeFileSync(file, 'services: {}\n');
+    fs.writeFileSync(env, 'A=1\n');
+    return { dir, file, env };
+  }
+
+  test('a control-character project name stays raw, is rejected and never collides with a valid project', () => {
+    const { dir, file, env } = rawFixture();
+    const extra = {
+      [LABEL.workingDir]: dir,
+      [LABEL.configFiles]: file,
+      [LABEL.environmentFile]: env,
+    };
+    const spoof = makeContainer(
+      'spoof',
+      'spoof-1',
+      'running',
+      labels('\x1b[31mshop\x1b[0m', 'api', extra)
+    );
+    const real = makeContainer(
+      'real',
+      'real-1',
+      'running',
+      labels('shop', 'api', extra)
+    );
+
+    const { projects } = groupByProject([spoof, real]);
+    expect(projects.map((project) => project.name)).toEqual([
+      '\x1b[31mshop\x1b[0m',
+      'shop',
+    ]);
+    const spoofProject = projects.find(
+      (project) => project.name === '\x1b[31mshop\x1b[0m'
+    );
+    const realProject = projects.find((project) => project.name === 'shop');
+
+    expect(resolveComposeTarget(spoofProject)).toMatchObject({
+      ok: false,
+      reason: 'invalid-name',
+    });
+    expect(planComposeAction(spoofProject, 'up')).toEqual({
+      ok: false,
+      reason: 'invalid-name',
+    });
+    expect(resolveComposeTarget(realProject)).toMatchObject({
+      ok: true,
+      source: 'label',
+      projectName: 'shop',
+      workingDir: dir,
+      configFiles: [file],
+      envFiles: [env],
+    });
+  });
+
+  test('raw config and environment paths with control characters are rejected', () => {
+    const { dir, file, env } = rawFixture();
+    const badConfig = makeContainer(
+      'bad-config',
+      'bad-config-1',
+      'running',
+      labels('shop', 'api', {
+        [LABEL.workingDir]: dir,
+        [LABEL.configFiles]: `${file}\x1b[31m`,
+      })
+    );
+    const badEnv = makeContainer(
+      'bad-env',
+      'bad-env-1',
+      'running',
+      labels('shop', 'api', {
+        [LABEL.workingDir]: dir,
+        [LABEL.configFiles]: file,
+        [LABEL.environmentFile]: `${env}\n`,
+      })
+    );
+
+    expect(
+      resolveComposeTarget(groupByProject([badConfig]).projects[0])
+    ).toMatchObject({ ok: false, reason: 'invalid-config-file' });
+    expect(
+      resolveComposeTarget(groupByProject([badEnv]).projects[0])
+    ).toMatchObject({ ok: false, reason: 'invalid-env-file' });
+  });
+
+  test('valid raw labels are accepted and execute with the raw identity', () => {
+    const { dir, file, env } = rawFixture();
+    const container = makeContainer(
+      'valid',
+      'valid-1',
+      'running',
+      labels('shop', 'api', {
+        [LABEL.workingDir]: dir,
+        [LABEL.configFiles]: file,
+        [LABEL.environmentFile]: env,
+      })
+    );
+    const project = groupByProject([container]).projects[0];
+    const plan = planComposeAction(project, 'up');
+
+    expect(plan.ok).toBe(true);
+    expect(plan.steps[0].spawnArgs).toEqual([
+      'compose',
+      '-p',
+      'shop',
+      '-f',
+      file,
+      '--env-file',
+      env,
+      'up',
+      '-d',
+    ]);
+    expect(plan.steps[0].cwd).toBe(dir);
+  });
+
+  test('display helpers keep sanitizing service names from raw labels', () => {
+    const container = makeContainer(
+      'display',
+      'display-1',
+      'running',
+      labels('shop', '\x1b[31mweb\x1b[0m')
+    );
+    expect(serviceNameOf(container)).toBe('web');
   });
 });
