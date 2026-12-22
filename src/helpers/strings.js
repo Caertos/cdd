@@ -54,6 +54,8 @@ export const STRINGS = {
         `Stops and removes ${count} container${count === 1 ? '' : 's'}.`,
       volumesPreserved: 'Volumes are NOT touched: your data is preserved.',
       rebuildNotice: 'May take a while. Volumes are preserved.',
+      linesDropped: (count) =>
+        `⋯ ${count.toLocaleString('en-US')} earlier lines dropped (memory limit)`,
       panelTitle: (label, name) => `${label} · ${name}`,
       runningKeys: '[Ctrl+C] Cancel',
       done: (code) => `Finished (exit ${code}).`,

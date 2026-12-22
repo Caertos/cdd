@@ -155,6 +155,12 @@ describe('STRINGS — TASK-14 disk and compose copy', () => {
     expect(STRINGS.projects.compose.rebuildNotice).toMatch(/Volumes/);
   });
 
+  test('compose dropped-lines marker exists', () => {
+    expect(STRINGS.projects.compose.linesDropped(3)).toBe(
+      '⋯ 3 earlier lines dropped (memory limit)'
+    );
+  });
+
   test('compose bindings and process context label exist', () => {
     expect(STRINGS.projects.bindings.up).toEqual({
       label: 'Up',

@@ -67,7 +67,25 @@ export function logViewLines(terminalRows) {
   return Math.max(1, terminalRows - chromeRows(terminalRows) - 4);
 }
 
-// Border(2) + title(1) + hint(1) + blank(1): the help panel without its keys.
+// Border(2) + title(1) + hint(1) + a handful of output rows: the process
+// panel's height when the terminal cannot be measured.
+export const DEFAULT_PROCESS_PANEL_ROWS = 12;
+
+/**
+ * Total rows the process panel may occupy: every row the rest of the shell
+ * leaves over, border included. Never below one row; a fixed default when the
+ * terminal height is not measurable, because the panel still has to draw
+ * something finite.
+ *
+ * @param {number} terminalRows - Terminal height
+ * @returns {number}
+ */
+export function processPanelRows(terminalRows) {
+  if (!Number.isFinite(terminalRows)) return DEFAULT_PROCESS_PANEL_ROWS;
+  return Math.max(1, terminalRows - chromeRows(terminalRows));
+}
+
+// Border(2) + title(1) + hint(1): the help panel without its keys.
 export const HELP_CHROME_ROWS = 5;
 
 // Fewest rows the help panel is worth drawing in, and list rows kept next to it.
