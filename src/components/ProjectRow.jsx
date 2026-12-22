@@ -9,6 +9,7 @@ const STATE_COLORS = {
   partial: 'yellow',
   failing: 'red',
   down: 'gray',
+  never: 'gray',
 };
 
 /**

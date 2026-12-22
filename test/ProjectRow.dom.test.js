@@ -55,6 +55,7 @@ describe('ProjectRow', () => {
     ['partial', 'yellow', STRINGS.projects.summary.partial(1, 3)],
     ['failing', 'red', STRINGS.projects.summary.failing(1, 3, 'db')],
     ['down', 'gray', STRINGS.projects.summary.down()],
+    ['never', 'gray', STRINGS.projects.summary.never()],
   ])(
     'renders the %s state symbol and headline in %s',
     (state, color, headline) => {
@@ -75,6 +76,14 @@ describe('ProjectRow', () => {
       summary: { state: 'mystery', headline: 'something' },
     });
     const el = getByText(`${STRINGS.projects.states.down} something`);
+    expect(el.getAttribute('data-color')).toBe('gray');
+  });
+
+  test('never state shows the hollow diamond and "never started" in gray', () => {
+    const { getByText } = renderRow({
+      summary: { state: 'never', headline: STRINGS.projects.summary.never() },
+    });
+    const el = getByText('◇ never started');
     expect(el.getAttribute('data-color')).toBe('gray');
   });
 

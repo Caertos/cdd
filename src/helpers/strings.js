@@ -24,6 +24,7 @@ export const STRINGS = {
   projectFound: (n) => `${n} project${n === 1 ? '' : 's'} found`,
   projects: {
     loose: 'Loose',
+    inThisFolder: 'In this folder',
     startNote:
       'Starting containers only starts them; it does not recreate them from the YAML file.',
     unknownService: 'unknown',
@@ -33,6 +34,33 @@ export const STRINGS = {
       failing: (running, total, services) =>
         `${running} of ${total} running · ${services} failed`,
       down: () => 'stopped',
+      never: () => 'never started',
+    },
+    diskDetail: {
+      services: (filename, count) =>
+        `${filename} · ${count} service${count === 1 ? '' : 's'} defined`,
+      error: (filename, error) => `${filename} · ${error}`,
+    },
+    compose: {
+      unavailable:
+        'Docker Compose plugin not found — project actions are hidden.',
+      unavailableHint: 'Install: docs.docker.com/compose/install',
+      fileUnavailable:
+        'Compose file not accessible — only container restart is available.',
+      confirmTitle: 'About to run:',
+      cwd: (dir) => `in ${dir}`,
+      confirmKeys: '[Enter] Run   [Esc] Cancel',
+      downSummary: (count) =>
+        `Stops and removes ${count} container${count === 1 ? '' : 's'}.`,
+      volumesPreserved: 'Volumes are NOT touched: your data is preserved.',
+      rebuildNotice: 'May take a while. Volumes are preserved.',
+      panelTitle: (label, name) => `${label} · ${name}`,
+      runningKeys: '[Ctrl+C] Cancel',
+      done: (code) => `Finished (exit ${code}).`,
+      failed: (code) => `Failed${code === null ? '' : ` (exit ${code})`}.`,
+      cancelled: 'Cancelled — the project may be left partially up.',
+      cancelling: 'Cancelling — the project may be left partially up.',
+      resultKeys: '[Enter] Back   [Esc] Back',
     },
     batch: {
       progress: (label, done, total, name) =>
@@ -58,7 +86,7 @@ export const STRINGS = {
         `${doneLabel} ${ok} of ${total}. Failed: ${names}.`,
       nothing: (verb) => `No containers to ${verb}.`,
     },
-    states: { up: '●', partial: '◐', failing: '●', down: '○' },
+    states: { up: '●', partial: '◐', failing: '●', down: '○', never: '◇' },
     collapse: { collapsed: '▶', expanded: '▼' },
     bindings: {
       start: {
@@ -77,6 +105,22 @@ export const STRINGS = {
       toggle: {
         label: 'Fold',
         help: 'Fold or unfold the selected project',
+      },
+      up: {
+        label: 'Up',
+        help: 'Start the project with docker compose',
+      },
+      down: {
+        label: 'Down',
+        help: 'Stop and remove the project containers; volumes are preserved',
+      },
+      composeRestart: {
+        label: 'Restart',
+        help: 'Restart the project with docker compose',
+      },
+      rebuild: {
+        label: 'Rebuild',
+        help: 'Rebuild images without cache and recreate containers',
       },
     },
   },
@@ -301,6 +345,7 @@ export const STRINGS = {
     'wizard-review': 'Review',
     logs: 'Logs Viewer',
     'logs-search': 'Log Search',
+    process: 'Project Command',
     confirm: 'Confirmation',
     'confirm-quit': 'Quit Confirmation',
     'confirm-update': 'Update CDD',

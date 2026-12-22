@@ -1,9 +1,104 @@
 /**
  * @jest-environment jsdom
  */
-import { renderHook, act } from '@testing-library/react';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { useProjects } from '../src/hooks/useProjects.js';
 import { STRINGS } from '../src/helpers/strings.js';
+import { resetComposeAvailabilityCache } from '../src/helpers/composeService.js';
+import { createFakeDockerEnv } from './support/fakeDocker.js';
+
+const cleanups = [];
+
+afterEach(() => {
+  resetComposeAvailabilityCache();
+  while (cleanups.length > 0) {
+    const cleanup = cleanups.pop();
+    try {
+      cleanup();
+    } catch {
+      // Best-effort test cleanup.
+    }
+  }
+});
+
+function tempDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdd-use-projects-'));
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return fs.realpathSync(dir);
+}
+
+function setupFakeDocker() {
+  const bin = createFakeDockerEnv();
+  cleanups.push(() => bin.cleanup());
+  const logPath = path.join(bin.dir, 'calls.jsonl');
+  const mapPath = path.join(bin.dir, 'map.json');
+  fs.writeFileSync(mapPath, '{}');
+  bin.write(
+    'docker',
+    `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
+if (args[0] === 'compose' && args[1] === 'version') {
+  process.stdout.write('2.29.1\\n');
+  process.exit(0);
+}
+const fIndex = args.indexOf('-f');
+const file = fIndex >= 0 ? args[fIndex + 1] : '';
+let map = {};
+try {
+  map = JSON.parse(fs.readFileSync(${JSON.stringify(mapPath)}, 'utf8'));
+} catch {
+  // Empty map fallback.
+}
+const entry = map[file];
+if (!entry) {
+  process.stderr.write('unexpected compose file: ' + file + '\\n');
+  process.exit(1);
+}
+if (entry.error) {
+  process.stderr.write(entry.error + '\\n');
+  process.exit(1);
+}
+const services = Array.isArray(entry.services) ? entry.services : [];
+process.stdout.write(services.join('\\n') + (services.length > 0 ? '\\n' : ''));
+`
+  );
+  const restore = bin.install();
+  cleanups.push(restore);
+  const readMap = () => JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  return {
+    setCompose(file, entry) {
+      const current = readMap();
+      current[file] = entry;
+      fs.writeFileSync(mapPath, JSON.stringify(current));
+    },
+    calls() {
+      if (!fs.existsSync(logPath)) return [];
+      return fs
+        .readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    },
+  };
+}
+
+function writeCompose(
+  dir,
+  { filename = 'compose.yaml', name = 'demo', content } = {}
+) {
+  const file = path.join(dir, filename);
+  fs.writeFileSync(
+    file,
+    content ?? `name: ${name}\nservices:\n  web:\n    image: nginx\n`
+  );
+  return file;
+}
 
 const LABEL = {
   project: 'com.docker.compose.project',
@@ -70,9 +165,10 @@ const BASE_HEALTH = new Map([
 const BASE_CONTAINERS = [shopApi, shopDb, blogWeb, looseOne];
 
 const renderProjects = (initialProps) =>
-  renderHook((props) => useProjects(props.containers, props.health), {
-    initialProps,
-  });
+  renderHook(
+    (props) => useProjects(props.containers, props.health, props.options),
+    { initialProps }
+  );
 
 const rowIds = (rows) => rows.map((row) => row.id);
 
@@ -88,7 +184,17 @@ describe('useProjects', () => {
     const { result } = renderProjects({ containers, health });
 
     expect(Object.keys(result.current).sort()).toEqual(
-      ['collapsed', 'loose', 'projects', 'rows', 'summaries', 'toggle'].sort()
+      [
+        'collapsed',
+        'discovering',
+        'diskProjects',
+        'loose',
+        'projects',
+        'refreshDiskProjects',
+        'rows',
+        'summaries',
+        'toggle',
+      ].sort()
     );
     expect(result.current.projects.map((project) => project.name)).toEqual([
       'blog',
@@ -439,5 +545,291 @@ describe('useProjects', () => {
       failingServices: ['db'],
       headline: STRINGS.projects.summary.failing(2, 2, 'db'),
     });
+  });
+});
+
+describe('useProjects disk discovery', () => {
+  test('discovers disk projects on entering the view and returns never summaries and detail rows', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'newproj' });
+    fake.setCompose(file, { services: ['web', 'db'] });
+
+    const { result } = renderProjects({
+      containers: [shopApi],
+      health: BASE_HEALTH,
+      options: { active: true, cwd: dir },
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+      expect(result.current.discovering).toBe(false);
+    });
+
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'shop',
+      'newproj',
+    ]);
+    expect(result.current.diskProjects[0]).toMatchObject({
+      name: 'newproj',
+      source: 'disk',
+      hasContainers: false,
+      services: ['web', 'db'],
+      error: null,
+      workingDir: dir,
+      configFiles: [file],
+    });
+    expect(result.current.summaries.get('newproj')).toMatchObject({
+      state: 'never',
+      running: 0,
+      total: 0,
+      failingServices: [],
+      headline: STRINGS.projects.summary.never(),
+    });
+    expect(result.current.rows.map((row) => row.kind)).toEqual([
+      'project',
+      'service',
+      'separator',
+      'project',
+      'project-detail',
+    ]);
+    const diskSeparator = result.current.rows[2];
+    expect(diskSeparator).toEqual({
+      kind: 'separator',
+      id: null,
+      label: STRINGS.projects.inThisFolder,
+    });
+    expect(result.current.rows[3].id).toBe('project:newproj');
+    expect(result.current.rows[4]).toEqual({
+      kind: 'project-detail',
+      id: null,
+      project: result.current.diskProjects[0],
+    });
+  });
+
+  test('refreshDiskProjects rescans the cwd on demand', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const { result } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options: { active: true, cwd: dir },
+    });
+
+    await waitFor(() => {
+      expect(result.current.discovering).toBe(false);
+    });
+    expect(result.current.diskProjects).toEqual([]);
+
+    const file = writeCompose(dir, { name: 'fresh' });
+    fake.setCompose(file, { services: ['api'] });
+
+    await act(async () => {
+      await result.current.refreshDiskProjects();
+    });
+
+    expect(result.current.diskProjects).toHaveLength(1);
+    expect(result.current.diskProjects[0].name).toBe('fresh');
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'fresh',
+    ]);
+    expect(result.current.summaries.get('fresh')).toMatchObject({
+      state: 'never',
+      headline: STRINGS.projects.summary.never(),
+    });
+  });
+
+  test('does not scan disk again when containers change while active', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'steady' });
+    fake.setCompose(file, { services: ['web'] });
+    const options = { active: true, cwd: dir };
+
+    const { result, rerender } = renderProjects({
+      containers: [shopApi],
+      health: BASE_HEALTH,
+      options,
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+      expect(result.current.discovering).toBe(false);
+    });
+    const initialConfigCalls = fake
+      .calls()
+      .filter((call) => call.args.includes('config')).length;
+    expect(initialConfigCalls).toBe(1);
+
+    act(() => {
+      rerender({
+        containers: [shopApi, blogWeb],
+        health: BASE_HEALTH,
+        options,
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(
+      fake.calls().filter((call) => call.args.includes('config')).length
+    ).toBe(initialConfigCalls);
+    expect(result.current.diskProjects).toHaveLength(1);
+  });
+
+  test('does not scan while inactive and scans when becoming active', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'lazy' });
+    fake.setCompose(file, { services: ['web'] });
+
+    const { result, rerender } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options: { active: false, cwd: dir },
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(result.current.diskProjects).toEqual([]);
+    expect(result.current.discovering).toBe(false);
+    expect(
+      fake.calls().filter((call) => call.args.includes('config'))
+    ).toHaveLength(0);
+
+    act(() => {
+      rerender({
+        containers: [],
+        health: new Map(),
+        options: { active: true, cwd: dir },
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+    });
+    expect(result.current.diskProjects[0].name).toBe('lazy');
+    expect(
+      fake.calls().filter((call) => call.args.includes('config')).length
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  test('filters a previously discovered disk project once labels create the same project', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'shop' });
+    fake.setCompose(file, { services: ['web'] });
+    const options = { active: true, cwd: dir };
+
+    const { result, rerender } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options,
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+      expect(result.current.diskProjects[0].name).toBe('shop');
+    });
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'shop',
+    ]);
+    expect(result.current.projects[0].source).toBe('disk');
+
+    act(() => {
+      rerender({
+        containers: [shopApi, shopDb],
+        health: BASE_HEALTH,
+        options,
+      });
+    });
+
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'shop',
+    ]);
+    expect(result.current.projects[0].source).not.toBe('disk');
+    expect(result.current.summaries.get('shop')).toMatchObject({
+      state: 'up',
+      running: 2,
+      total: 2,
+    });
+    expect(result.current.rows.map((row) => row.kind)).not.toContain(
+      'project-detail'
+    );
+    expect(
+      result.current.rows.some(
+        (row) =>
+          row.kind === 'separator' &&
+          row.label === STRINGS.projects.inThisFolder
+      )
+    ).toBe(false);
+  });
+
+  test('keeps a broken compose project with its error', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'broken' });
+    fake.setCompose(file, {
+      error: 'services.web.environment.API_KEY is required',
+    });
+
+    const { result } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options: { active: true, cwd: dir },
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+    });
+    const [disk] = result.current.diskProjects;
+    expect(disk.name).toBe('broken');
+    expect(disk.error).toContain('API_KEY is required');
+    expect(disk.services).toEqual([]);
+    expect(result.current.projects.map((project) => project.name)).toEqual([
+      'broken',
+    ]);
+    expect(result.current.summaries.get('broken')).toMatchObject({
+      state: 'never',
+      headline: STRINGS.projects.summary.never(),
+    });
+    expect(result.current.rows.map((row) => row.kind)).toEqual([
+      'separator',
+      'project',
+      'project-detail',
+    ]);
+  });
+
+  test('runs disk discovery in the cwd override', async () => {
+    const fake = setupFakeDocker();
+    const dir = tempDir();
+    const file = writeCompose(dir, { name: 'override' });
+    fake.setCompose(file, { services: ['one'] });
+
+    const { result } = renderProjects({
+      containers: [],
+      health: new Map(),
+      options: { active: true, cwd: dir },
+    });
+
+    await waitFor(() => {
+      expect(result.current.diskProjects).toHaveLength(1);
+    });
+    const configCalls = fake
+      .calls()
+      .filter((call) => call.args.includes('config'));
+    expect(configCalls).toHaveLength(1);
+    expect(configCalls[0].cwd).toBe(dir);
+  });
+
+  test('restores PATH after the fake docker environment is cleaned up', () => {
+    const before = process.env.PATH;
+    const bin = createFakeDockerEnv();
+    const restore = bin.install();
+    expect(process.env.PATH).not.toBe(before);
+    restore();
+    bin.cleanup();
+    expect(process.env.PATH).toBe(before);
   });
 });

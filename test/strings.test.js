@@ -119,6 +119,63 @@ describe('STRINGS — projects batch failure list', () => {
   });
 });
 
+describe('STRINGS — TASK-14 disk and compose copy', () => {
+  test('disk project wording', () => {
+    expect(STRINGS.projects.inThisFolder).toBe('In this folder');
+    expect(STRINGS.projects.states.never).toBe('◇');
+    expect(STRINGS.projects.summary.never()).toBe('never started');
+    expect(STRINGS.projects.diskDetail.services('compose.yaml', 4)).toBe(
+      'compose.yaml · 4 services defined'
+    );
+    expect(STRINGS.projects.diskDetail.services('compose.yaml', 1)).toBe(
+      'compose.yaml · 1 service defined'
+    );
+    expect(STRINGS.projects.diskDetail.error('compose.yaml', 'bad yaml')).toBe(
+      'compose.yaml · bad yaml'
+    );
+  });
+
+  test('compose command and confirmation copy', () => {
+    expect(STRINGS.projects.compose.downSummary(1)).toBe(
+      'Stops and removes 1 container.'
+    );
+    expect(STRINGS.projects.compose.downSummary(3)).toBe(
+      'Stops and removes 3 containers.'
+    );
+    expect(STRINGS.projects.compose.cwd('/srv/app')).toBe('in /srv/app');
+    expect(STRINGS.projects.compose.panelTitle('Up', 'blog')).toBe('Up · blog');
+    expect(STRINGS.projects.compose.done(0)).toBe('Finished (exit 0).');
+    expect(STRINGS.projects.compose.failed(null)).toBe('Failed.');
+    expect(STRINGS.projects.compose.failed(2)).toBe('Failed (exit 2).');
+    expect(STRINGS.projects.compose.confirmKeys).toContain('[Enter]');
+    expect(STRINGS.projects.compose.confirmKeys).toContain('[Esc]');
+    expect(STRINGS.projects.compose.resultKeys).toContain('[Enter]');
+    expect(STRINGS.projects.compose.resultKeys).toContain('[Esc]');
+    expect(STRINGS.projects.compose.volumesPreserved).toMatch(/NOT touched/);
+    expect(STRINGS.projects.compose.rebuildNotice).toMatch(/Volumes/);
+  });
+
+  test('compose bindings and process context label exist', () => {
+    expect(STRINGS.projects.bindings.up).toEqual({
+      label: 'Up',
+      help: 'Start the project with docker compose',
+    });
+    expect(STRINGS.projects.bindings.down).toEqual({
+      label: 'Down',
+      help: 'Stop and remove the project containers; volumes are preserved',
+    });
+    expect(STRINGS.projects.bindings.composeRestart).toEqual({
+      label: 'Restart',
+      help: 'Restart the project with docker compose',
+    });
+    expect(STRINGS.projects.bindings.rebuild).toEqual({
+      label: 'Rebuild',
+      help: 'Rebuild images without cache and recreate containers',
+    });
+    expect(STRINGS.contextLabels.process).toBe('Project Command');
+  });
+});
+
 describe('STRINGS — connection hints', () => {
   test.each(['notRunning', 'permission', 'timeout', 'unknown'])(
     '%s has hints for linux, darwin and win32',
