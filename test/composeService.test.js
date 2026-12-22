@@ -813,6 +813,7 @@ describe('planComposeAction', () => {
     expect(plan.steps).toHaveLength(1);
     expect(plan.steps[0]).toEqual({
       action: 'up',
+      args: ['up', '-d'],
       command: 'docker',
       spawnArgs: [
         'compose',

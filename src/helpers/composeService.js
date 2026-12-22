@@ -52,6 +52,7 @@ const activeComposeChildren = new Set();
 /**
  * @typedef {Object} ComposePlanStep
  * @property {string} action
+ * @property {string[]} args
  * @property {string} command
  * @property {string[]} spawnArgs
  * @property {string} display
@@ -789,6 +790,7 @@ export function planComposeAction(project, action, options = {}) {
     });
     return {
       action: actionArgs[0],
+      args: actionArgs.slice(),
       command: invocation.command,
       spawnArgs: invocation.spawnArgs,
       display: invocation.display,
