@@ -18,7 +18,8 @@ export { COMPACT_ROWS };
  * @param {number} props.terminalRows - De useStdout, para degradar en pantallas pequeñas
  */
 export function AppShell({ header, nav, content, hud, footer, terminalRows }) {
-  const compact = typeof terminalRows === 'number' && terminalRows < COMPACT_ROWS;
+  const compact =
+    typeof terminalRows === 'number' && terminalRows < COMPACT_ROWS;
 
   return (
     <Box

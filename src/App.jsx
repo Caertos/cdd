@@ -174,7 +174,10 @@ export default function App({ rows }) {
       <HelpPanel
         context={controls.helpContext}
         bindings={controls.helpBindings}
-        maxRows={Math.max(HELP_CHROME_ROWS + 1, terminalRows - chromeRows(terminalRows))}
+        maxRows={Math.max(
+          HELP_CHROME_ROWS + 1,
+          terminalRows - chromeRows(terminalRows)
+        )}
       />
     ) : (
       <ContainerCreationPrompt
@@ -237,7 +240,11 @@ export default function App({ rows }) {
       }
       nav={<ViewTabs views={controls.views} active={controls.activeView} />}
       content={viewContent}
-      hud={controls.creatingContainer ? null : <KeyHUD bindings={controls.keymapBindings} />}
+      hud={
+        controls.creatingContainer ? null : (
+          <KeyHUD bindings={controls.keymapBindings} />
+        )
+      }
       footer={<Footer />}
     />
   );

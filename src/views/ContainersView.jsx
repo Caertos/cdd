@@ -120,10 +120,7 @@ export function ContainersView({
   const selectedContainer = controls.selectedContainer;
 
   const messageLine = (
-    <MessageFeedback
-      message={controls.message}
-      color={controls.messageColor}
-    />
+    <MessageFeedback message={controls.message} color={controls.messageColor} />
   );
 
   if (showLogsPanel) {

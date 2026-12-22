@@ -219,8 +219,20 @@ export const KEYMAP = {
   ],
   // The projects and images views have no list keys yet: only the global
   // view-switching, quit and help bindings apply there.
-  projects: [VIEW_NEXT_BINDING, VIEW_PREV_BINDING, VIEW_GOTO_BINDING, APP_QUIT_BINDING, APP_HELP_BINDING],
-  images: [VIEW_NEXT_BINDING, VIEW_PREV_BINDING, VIEW_GOTO_BINDING, APP_QUIT_BINDING, APP_HELP_BINDING],
+  projects: [
+    VIEW_NEXT_BINDING,
+    VIEW_PREV_BINDING,
+    VIEW_GOTO_BINDING,
+    APP_QUIT_BINDING,
+    APP_HELP_BINDING,
+  ],
+  images: [
+    VIEW_NEXT_BINDING,
+    VIEW_PREV_BINDING,
+    VIEW_GOTO_BINDING,
+    APP_QUIT_BINDING,
+    APP_HELP_BINDING,
+  ],
   // The filter field. Almost every character is text and is resolved before
   // the keymap (see useControls' handleFilterKey), so only the two control keys
   // — and Help — live here. Enter keeps the query, Esc clears it (§3.1, §5.6).
