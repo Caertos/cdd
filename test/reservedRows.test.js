@@ -17,7 +17,12 @@ import {
 // just undefined, so every test fails on its own assertion or TypeError.
 import * as reservedRowsModule from '../src/helpers/reservedRows.js';
 
-const { chromeRows, COMPACT_ROWS, COMPACT_SAVED_ROWS } = reservedRowsModule;
+const {
+  chromeRows,
+  COMPACT_ROWS,
+  COMPACT_SAVED_ROWS,
+  processPanelRows,
+} = reservedRowsModule;
 
 describe('reservedRows', () => {
   test('returns the base chrome with no optional blocks', () => {
@@ -81,6 +86,17 @@ describe('reservedRows', () => {
     ).toBe(
       BASE_CHROME_ROWS + 1 + 2 + 1 + DIAGNOSTIC_PANEL_ROWS + DEBUG_PANEL_ROWS
     );
+  });
+
+  test('extraRows defaults to zero and adds the given rows', () => {
+    expect(reservedRows({ extraRows: 0 })).toBe(BASE_CHROME_ROWS);
+    expect(reservedRows({ extraRows: 1 })).toBe(BASE_CHROME_ROWS + 1);
+    expect(reservedRows({ extraRows: 2 })).toBe(BASE_CHROME_ROWS + 2);
+  });
+
+  test('extraRows ignores a non-finite value', () => {
+    expect(reservedRows({ extraRows: NaN })).toBe(BASE_CHROME_ROWS);
+    expect(reservedRows({ extraRows: undefined })).toBe(BASE_CHROME_ROWS);
   });
 });
 
@@ -153,5 +169,27 @@ describe('helpPanelRows', () => {
 
   test('reservedRows adds the help height', () => {
     expect(reservedRows({ helpRows: 12 })).toBe(BASE_CHROME_ROWS + 12);
+  });
+});
+
+describe('processPanelRows', () => {
+  test('leaves 5 rows on a 15-row terminal', () => {
+    expect(processPanelRows(15)).toBe(5);
+  });
+
+  test('leaves 11 rows on a 24-row terminal', () => {
+    expect(processPanelRows(24)).toBe(11);
+  });
+
+  test('returns a safe finite default when the height is not measurable', () => {
+    expect(processPanelRows(undefined)).toBe(12);
+    expect(processPanelRows(NaN)).toBe(12);
+    expect(Number.isFinite(processPanelRows(Infinity))).toBe(true);
+  });
+
+  test('never goes below one row', () => {
+    expect(processPanelRows(10)).toBe(1);
+    expect(processPanelRows(5)).toBe(1);
+    expect(processPanelRows(1)).toBe(1);
   });
 });

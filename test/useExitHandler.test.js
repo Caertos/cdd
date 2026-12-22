@@ -5,7 +5,12 @@ import { jest } from '@jest/globals';
 import { renderHook } from '@testing-library/react';
 
 const mockExit = jest.fn();
-await jest.unstable_mockModule('ink', () => ({ useApp: () => ({ exit: mockExit }) }));
+await jest.unstable_mockModule('ink', () => ({
+  useApp: () => ({ exit: mockExit }),
+  useStdout: () => ({
+    stdout: { columns: undefined, rows: undefined, on: () => {}, off: () => {} },
+  }),
+}));
 
 const { useExitHandler } = await import('../src/hooks/useExitHandler.js');
 const { EXIT_DELAY } = await import('../src/helpers/constants.js');

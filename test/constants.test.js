@@ -39,7 +39,13 @@ describe('constants — scalar and grouped exports', () => {
   test('EXIT_DELAY = 500', () => expect(EXIT_DELAY).toBe(500));
 
   test('TIMEOUTS', () => {
-    expect(TIMEOUTS).toEqual({ CONTAINER_OP: 30000, PULL_IMAGE: 300000 });
+    expect(TIMEOUTS).toEqual({
+      CONTAINER_OP: 30000,
+      PULL_IMAGE: 300000,
+      COMPOSE_CHECK: 5000,
+      COMPOSE_CONFIG_SERVICES: 10000,
+      COMPOSE_KILL_GRACE: 3000,
+    });
   });
 
   test('CONNECTION_RETRY_INTERVAL = 5000', () => {

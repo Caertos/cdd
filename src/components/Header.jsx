@@ -20,6 +20,7 @@ import { sanitizeTerminalText } from '../helpers/sanitizeTerminalText.js';
  * @param {number} props.totalCount - Rows before filtering
  * @param {string} [props.query] - Active filter text, '' when none
  * @param {string} [props.sortMode] - Active sort mode shown under the counter
+ * @param {number} [props.projectCount] - Projects shown; overrides the container summary
  * @param {{ status: string, latest: string|null }} [props.update] - Update
  *   state from useUpdateCheck; the badge only shows for 'available'/'failed'
  * @returns {JSX.Element}
@@ -34,6 +35,7 @@ export default function Header({
   totalCount = 0,
   query = '',
   sortMode,
+  projectCount,
   update,
 }) {
   const formattedVersion = VERSION === 'unknown' ? 'unknown' : `v${VERSION}`;
@@ -43,13 +45,15 @@ export default function Header({
   const showUpdate =
     update?.latest &&
     (update.status === 'available' || update.status === 'failed');
-  const summary = query.trim()
-    ? STRINGS.filter.summary(
-        visibleCount,
-        totalCount,
-        sanitizeTerminalText(query)
-      )
-    : STRINGS.containerFound(totalCount);
+  const summary = Number.isFinite(projectCount)
+    ? STRINGS.projectFound(projectCount)
+    : query.trim()
+      ? STRINGS.filter.summary(
+          visibleCount,
+          totalCount,
+          sanitizeTerminalText(query)
+        )
+      : STRINGS.containerFound(totalCount);
 
   return (
     <Box justifyContent="space-between">
@@ -78,6 +82,7 @@ Header.propTypes = {
   totalCount: PropTypes.number,
   query: PropTypes.string,
   sortMode: PropTypes.string,
+  projectCount: PropTypes.number,
   update: PropTypes.shape({
     status: PropTypes.string,
     latest: PropTypes.string,

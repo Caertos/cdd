@@ -20,6 +20,131 @@ export const STRINGS = {
     created: 'sorted: newest first',
   },
 
+  // ── Projects ──
+  projectFound: (n) => `${n} project${n === 1 ? '' : 's'} found`,
+  projects: {
+    loose: 'Loose',
+    inThisFolder: 'In this folder',
+    startNote:
+      'Starting containers only starts them; it does not recreate them from the YAML file.',
+    unknownService: 'unknown',
+    summary: {
+      up: (running, total) => `${running} of ${total} running`,
+      partial: (running, total) => `${running} of ${total} running`,
+      failing: (running, total, services) =>
+        `${running} of ${total} running · ${services} failed`,
+      down: () => 'stopped',
+      never: () => 'never started',
+    },
+    diskDetail: {
+      services: (filename, count) =>
+        `${filename} · ${count} service${count === 1 ? '' : 's'} defined`,
+      error: (filename, error) => `${filename} · ${error}`,
+    },
+    compose: {
+      unavailable:
+        'Docker Compose plugin not found — project actions are hidden.',
+      unavailableHint: 'Install: docs.docker.com/compose/install',
+      fileUnavailable:
+        'Compose file not accessible — only container restart is available.',
+      confirmTitle: 'About to run:',
+      cwd: (dir) => `in ${dir}`,
+      confirmKeys: '[Enter] Run   [Esc] Cancel',
+      downSummary: (count) =>
+        `Stops and removes ${count} container${count === 1 ? '' : 's'}.`,
+      volumesPreserved: 'Volumes are NOT touched: your data is preserved.',
+      rebuildNotice: 'May take a while. Volumes are preserved.',
+      linesDropped: (count) =>
+        `⋯ ${count.toLocaleString('en-US')} earlier lines dropped (memory limit)`,
+      panelTitle: (label, name) => `${label} · ${name}`,
+      runningKeys: '[Ctrl+C] Cancel',
+      done: (code) => `Finished (exit ${code}).`,
+      failed: (code) => `Failed${code === null ? '' : ` (exit ${code})`}.`,
+      cancelled: 'Cancelled — the project may be left partially up.',
+      cancelling: 'Cancelling — the project may be left partially up.',
+      resultKeys: '[Enter] Back   [Esc] Back',
+      keys: {
+        confirm: {
+          label: 'Run',
+          help: 'Run the Compose command',
+        },
+        cancel: {
+          label: 'Cancel',
+          help: 'Cancel without running anything',
+        },
+        interrupt: {
+          label: 'Cancel',
+          help: 'Cancel the running Compose command',
+        },
+        dismiss: {
+          label: 'Back',
+          help: 'Close the process panel',
+        },
+      },
+    },
+    batch: {
+      progress: (label, done, total, name) =>
+        `${label} ${done} of ${total}: ${name}...`,
+      completed: (doneLabel, ok, total) =>
+        `${doneLabel} ${ok} of ${total} containers.`,
+      // Compact failure list: at most three service names, only the first
+      // keeps its reason, and the rest become "+N more" so the message fits a
+      // single terminal row.
+      failureList: (failures) => {
+        const list = Array.isArray(failures) ? failures : [];
+        const shown = list.slice(0, 3).map((failure, index) => {
+          const name = failure?.name ?? '';
+          const reason =
+            index === 0 && failure?.reason ? ` (${failure.reason})` : '';
+          return `${name}${reason}`;
+        });
+        const extra = list.length - shown.length;
+        const more = extra > 0 ? `, +${extra} more` : '';
+        return `${shown.join(', ')}${more}`;
+      },
+      completedWithFailures: (doneLabel, ok, total, names) =>
+        `${doneLabel} ${ok} of ${total}. Failed: ${names}.`,
+      nothing: (verb) => `No containers to ${verb}.`,
+    },
+    states: { up: '●', partial: '◐', failing: '●', down: '○', never: '◇' },
+    collapse: { collapsed: '▶', expanded: '▼' },
+    bindings: {
+      start: {
+        label: 'Start',
+        help: 'Start stopped containers in the selection',
+      },
+      stop: { label: 'Stop', help: 'Stop running containers in the selection' },
+      restart: {
+        label: 'Restart',
+        help: 'Restart running containers in the selection',
+      },
+      logs: {
+        label: 'Logs',
+        help: 'Open the logs viewer for the selected service',
+      },
+      toggle: {
+        label: 'Fold',
+        help: 'Fold or unfold the selected project',
+      },
+      up: {
+        label: 'Up',
+        help: 'Start the project with docker compose',
+      },
+      down: {
+        label: 'Down',
+        help: 'Stop and remove the project containers; volumes are preserved',
+      },
+      composeRestart: {
+        label: 'Restart',
+        help: 'Restart the project with docker compose',
+      },
+      rebuild: {
+        label: 'Rebuild',
+        help: 'Rebuild images without cache and recreate containers',
+      },
+    },
+  },
+
   // ── ContainerSection ──
   noContainers: 'No containers found',
 
@@ -240,6 +365,7 @@ export const STRINGS = {
     'wizard-review': 'Review',
     logs: 'Logs Viewer',
     'logs-search': 'Log Search',
+    process: 'Project Command',
     confirm: 'Confirmation',
     'confirm-quit': 'Quit Confirmation',
     'confirm-update': 'Update CDD',
@@ -307,8 +433,6 @@ export const STRINGS = {
     containers: 'Containers',
     projects: 'Projects',
     images: 'Images',
-    projectsPlaceholder:
-      'Your Docker Compose projects will appear here. Coming in the next version.',
     imagesPlaceholder:
       'Your Docker images will appear here. Not available yet.',
   },
