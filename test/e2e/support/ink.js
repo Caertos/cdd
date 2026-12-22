@@ -1,4 +1,76 @@
-import { render } from 'ink-testing-library';
+import { EventEmitter } from 'node:events';
+import { render as inkRender } from 'ink';
+
+/** Default terminal width, matching ink-testing-library's stdout. */
+export const DEFAULT_COLUMNS = 100;
+
+class TestStdout extends EventEmitter {
+  constructor(columns) {
+    super();
+    this._columns = columns;
+    this.frames = [];
+    this._lastFrame = undefined;
+  }
+
+  get columns() {
+    return this._columns;
+  }
+
+  write = (frame) => {
+    this.frames.push(frame);
+    this._lastFrame = frame;
+  };
+
+  lastFrame = () => this._lastFrame;
+}
+
+class TestStderr extends EventEmitter {
+  frames = [];
+
+  _lastFrame = undefined;
+
+  write = (frame) => {
+    this.frames.push(frame);
+    this._lastFrame = frame;
+  };
+
+  lastFrame = () => this._lastFrame;
+}
+
+class TestStdin extends EventEmitter {
+  isTTY = true;
+
+  data = null;
+
+  constructor(options = {}) {
+    super();
+    this.isTTY = options.isTTY ?? true;
+  }
+
+  write = (data) => {
+    this.data = data;
+    this.emit('readable');
+    this.emit('data', data);
+  };
+
+  setEncoding() {}
+
+  setRawMode() {}
+
+  resume() {}
+
+  pause() {}
+
+  ref() {}
+
+  unref() {}
+
+  read = () => {
+    const { data } = this;
+    this.data = null;
+    return data;
+  };
+}
 
 /** Byte sequences a real terminal sends; these are the ones Ink knows how to parse. */
 export const KEY = {
@@ -37,8 +109,26 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
  * Remember to call `unmount()` in afterEach: App keeps intervals alive
  * (useContainers every 3 s, useSharedContainerStats every 1.5 s).
  */
-export function renderApp(element) {
-  const instance = render(element);
+export function renderApp(element, { columns = DEFAULT_COLUMNS } = {}) {
+  const stdout = new TestStdout(columns);
+  const stderr = new TestStderr();
+  const stdin = new TestStdin();
+  const rendered = inkRender(element, {
+    stdout,
+    stderr,
+    stdin,
+    debug: true,
+    exitOnCtrlC: false,
+    patchConsole: false,
+  });
+  const instance = {
+    ...rendered,
+    stdout,
+    stderr,
+    stdin,
+    frames: stdout.frames,
+    lastFrame: stdout.lastFrame,
+  };
 
   const driver = {
     ...instance,

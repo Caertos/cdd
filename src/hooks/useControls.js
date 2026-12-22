@@ -32,6 +32,7 @@ import { useContainerListView } from './useContainerListView.js';
 import { useDiagnostics } from './useDiagnostics.js';
 import { useViewRouter } from './useViewRouter.js';
 import { useProjects } from './useProjects.js';
+import { serviceNameOf } from '../helpers/projects.js';
 import {
   filterActionable,
   applyToContainers,
@@ -105,6 +106,26 @@ function hasOpenList(creation) {
   return (
     creation.suggestions.length > 0 || (creation.hubResults ?? []).length > 0
   );
+}
+
+/** Longest short failure reason kept in a batch message, ellipsis included. */
+const SHORT_REASON_MAX = 32;
+
+/**
+ * Compact, single-line reason for a failed batch attempt: terminal controls
+ * removed, whitespace collapsed and the result capped so the message stays
+ * readable on one terminal row.
+ *
+ * @param {unknown} error
+ * @returns {string}
+ */
+function shortReason(error) {
+  if (typeof error !== 'string') return '';
+  const collapsed = sanitizeTerminalText(error).replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  const chars = [...collapsed];
+  if (chars.length <= SHORT_REASON_MAX) return collapsed;
+  return `${chars.slice(0, SHORT_REASON_MAX - 1).join('')}…`;
 }
 
 /** Colour of the message line for an update-flow status. */
@@ -538,7 +559,15 @@ export function useControls(containers = [], overrides = {}) {
       } else if (row?.kind === 'service' && row.container) {
         candidates = [row.container];
       }
-      const actionable = filterActionable(candidates, actionKey);
+      // Both progress and failures speak in Compose service names, not the
+      // longer container names. The id survives so the runner still targets
+      // the right container.
+      const actionable = filterActionable(candidates, actionKey).map(
+        (candidate) => ({
+          ...candidate,
+          name: serviceNameOf(candidate),
+        })
+      );
       if (actionable.length === 0) {
         actions.setTimedMessage(
           STRINGS.projects.batch.nothing(meta.verb),
@@ -565,19 +594,18 @@ export function useControls(containers = [], overrides = {}) {
         });
         const ok = result.ok.length;
         if (result.failed.length > 0) {
-          const names = result.failed
-            .map(
-              (failure) =>
-                sanitizeTerminalText(failure.name) ||
-                STRINGS.projects.unknownService
-            )
-            .join(', ');
+          const failures = result.failed.map((failure) => ({
+            name:
+              sanitizeTerminalText(failure.name) ||
+              STRINGS.projects.unknownService,
+            reason: shortReason(failure.error),
+          }));
           actions.setTimedMessage(
             STRINGS.projects.batch.completedWithFailures(
               meta.doneLabel,
               ok,
               actionable.length,
-              names
+              STRINGS.projects.batch.failureList(failures)
             ),
             'red',
             6000

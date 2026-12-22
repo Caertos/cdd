@@ -243,10 +243,128 @@ describe('useControls — projects view integration (TASK-13)', () => {
       'db',
     ]);
     expect(expose.current.message).toBe(
-      STRINGS.projects.batch.completedWithFailures('Started', 1, 2, 'db')
+      STRINGS.projects.batch.completedWithFailures(
+        'Started',
+        1,
+        2,
+        STRINGS.projects.batch.failureList([{ name: 'db', reason: 'boom' }])
+      )
+    );
+    expect(expose.current.message).toBe(
+      'Started 1 of 2. Failed: db (boom).'
     );
     expect(expose.current.messageColor).toBe('red');
     expect(expose.current.message).not.toMatch(/TASK-\d+/i);
+  });
+
+  test('eight failed starts use compact service names, first reason and +5 more', async () => {
+    const services = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    const containers = services.map((service) =>
+      composeContainer({
+        id: `p1-${service}`,
+        name: `p1-${service}-1`,
+        project: 'p1',
+        service,
+        state: 'exited',
+      })
+    );
+    mockStartContainer.mockRejectedValue(
+      new Error('port is already allocated')
+    );
+
+    const { expose } = await mount(containers);
+    act(() => {
+      triggerInput('', { tab: true });
+    });
+    act(() => {
+      triggerInput('i', {});
+    });
+    await act(async () => {
+      for (let i = 0; i < 40; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(mockStartContainer.mock.calls.map((c) => c[0])).toEqual(
+      services.map((service) => `p1-${service}`)
+    );
+    expect(expose.current.message).toBe(
+      'Started 0 of 8. Failed: a (port is already allocated), b, c, +5 more.'
+    );
+    expect(expose.current.message).toContain('+5 more');
+    expect(expose.current.message.length).toBeLessThanOrEqual(80);
+    for (const service of services) {
+      expect(expose.current.message).not.toContain(`p1-${service}-1`);
+    }
+    expect(expose.current.messageColor).toBe('red');
+    expect(expose.current.message).not.toMatch(/TASK-\d+/i);
+  });
+
+  test('progress uses the compose service name and keeps a long service name sanitized', async () => {
+    let resolveFirst;
+    let resolveSecond;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const second = new Promise((resolve) => {
+      resolveSecond = resolve;
+    });
+    mockStartContainer.mockImplementation((id) =>
+      id === 'c1' ? first : second
+    );
+    const longService = `long-service-${'x'.repeat(80)}\x1b[31m`;
+    const sanitizedLong = longService.replace(/\x1b\[31m/, '');
+
+    const containers = [
+      composeContainer({
+        id: 'c1',
+        name: 'p1-a-1',
+        project: 'p1',
+        service: 'a',
+        state: 'exited',
+      }),
+      composeContainer({
+        id: 'c2',
+        name: 'p1-long-1',
+        project: 'p1',
+        service: longService,
+        state: 'exited',
+      }),
+    ];
+    const { expose } = await mount(containers);
+    act(() => {
+      triggerInput('', { tab: true });
+    });
+    act(() => {
+      triggerInput('i', {});
+    });
+
+    expect(expose.current.message).toBe(
+      STRINGS.projects.batch.progress('Starting', 1, 2, 'a')
+    );
+    expect(expose.current.message).toContain('a');
+    expect(expose.current.message).not.toContain('p1-a-1');
+    expect(expose.current.message).not.toMatch(/\x1b/);
+
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(expose.current.message).toBe(
+      STRINGS.projects.batch.progress('Starting', 2, 2, sanitizedLong)
+    );
+    expect(expose.current.message).not.toContain('p1-long-1');
+    expect(expose.current.message).not.toMatch(/\x1b/);
+
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(expose.current.message).toBe(
+      STRINGS.projects.batch.completed('Started', 2, 2)
+    );
   });
 
   test('p on the project header stops only running containers', async () => {
@@ -778,7 +896,15 @@ describe('useControls — projects view integration (TASK-13)', () => {
       await Promise.resolve();
     });
     expect(expose.current.message).toBe(
-      STRINGS.projects.batch.completedWithFailures('Started', 0, 1, 'db')
+      STRINGS.projects.batch.completedWithFailures(
+        'Started',
+        0,
+        1,
+        STRINGS.projects.batch.failureList([{ name: 'db', reason: 'boom' }])
+      )
+    );
+    expect(expose.current.message).toBe(
+      'Started 0 of 1. Failed: db (boom).'
     );
     expect(expose.current.message).not.toMatch(/\x1b/);
     expect(expose.current.messageColor).toBe('red');

@@ -39,8 +39,23 @@ export const STRINGS = {
         `${label} ${done} of ${total}: ${name}...`,
       completed: (doneLabel, ok, total) =>
         `${doneLabel} ${ok} of ${total} containers.`,
+      // Compact failure list: at most three service names, only the first
+      // keeps its reason, and the rest become "+N more" so the message fits a
+      // single terminal row.
+      failureList: (failures) => {
+        const list = Array.isArray(failures) ? failures : [];
+        const shown = list.slice(0, 3).map((failure, index) => {
+          const name = failure?.name ?? '';
+          const reason =
+            index === 0 && failure?.reason ? ` (${failure.reason})` : '';
+          return `${name}${reason}`;
+        });
+        const extra = list.length - shown.length;
+        const more = extra > 0 ? `, +${extra} more` : '';
+        return `${shown.join(', ')}${more}`;
+      },
       completedWithFailures: (doneLabel, ok, total, names) =>
-        `${doneLabel} ${ok} of ${total} containers. Failed: ${names}.`,
+        `${doneLabel} ${ok} of ${total}. Failed: ${names}.`,
       nothing: (verb) => `No containers to ${verb}.`,
     },
     states: { up: '●', partial: '◐', failing: '●', down: '○' },

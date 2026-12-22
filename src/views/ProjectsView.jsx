@@ -68,7 +68,11 @@ export function ProjectsView({
   const { stats, errors } = useSharedContainerStats(visibleServiceContainers);
 
   const messageLine = (
-    <MessageFeedback message={controls.message} color={controls.messageColor} />
+    <MessageFeedback
+      message={controls.message}
+      color={controls.messageColor}
+      singleLine
+    />
   );
 
   if (showLogsPanel) {
