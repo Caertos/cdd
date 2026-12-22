@@ -22,7 +22,7 @@ const VIEWS = [
   {
     id: 'projects',
     title: STRINGS.views.projects,
-    enabled: false,
+    enabled: true,
     shortcut: 2,
   },
   {

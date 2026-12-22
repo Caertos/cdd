@@ -57,7 +57,9 @@ describeE2E('E2E — diagnosis panel', () => {
       // No diagnosis is requested: selecting a failing container is enough.
       await ui.waitForText('Diagnosis:', { label: 'the diagnosis panel' });
       // The log read is async and inspect lands separately, so the panel can
-      // still be loading when the title first appears.
+      // still be loading when the title first appears, and inspect landing
+      // re-runs the diagnosis. Wait for the settled panel content, not just a
+      // single frame after the loading notice.
       await ui
         .waitForTextGone('Reading the log...', {
           timeout: 10000,
@@ -67,7 +69,15 @@ describeE2E('E2E — diagnosis panel', () => {
           throw new Error('Panel never finished loading its log');
         });
 
-      const frame = ui.frame();
+      const frame = await ui.waitFor(
+        (f) =>
+          f.includes(name.slice(0, 17)) &&
+          /don't recognise it|wrote nothing to its log/.test(f),
+        {
+          timeout: 10000,
+          label: 'the finished diagnosis panel',
+        }
+      );
       expect(frame).toContain(name.slice(0, 17));
       // STRINGS.diagnostics.notRecognized — a container that printed nothing
       // must not be given a made-up cause.
@@ -85,7 +95,11 @@ describeE2E('E2E — diagnosis panel', () => {
       await ui.waitForText('Diagnosis:', { label: 'the diagnosis panel' });
 
       // STRINGS.diagnostics.viewFullLog — L already opens the logs viewer.
-      expect(ui.frame()).toContain('[L] Full log');
+      const frame = await ui.waitFor((f) => f.includes('[L] Full log'), {
+        timeout: 10000,
+        label: 'the full log key hint',
+      });
+      expect(frame).toContain('[L] Full log');
     } finally {
       await removeTestContainer(id);
     }
@@ -111,10 +125,19 @@ describeE2E('E2E — diagnosis panel', () => {
           throw new Error('Panel never finished loading its log');
         });
 
+      const frame = await ui.waitFor(
+        (f) =>
+          f.includes('Last lines:') && f.includes('boom: something went wrong'),
+        {
+          timeout: 10000,
+          label: 'the log evidence next to the cause',
+        }
+      );
+
       // STRINGS.diagnostics.lastLines — the thing the user would have gone
       // and opened the viewer to see.
-      expect(ui.frame()).toContain('Last lines:');
-      expect(ui.frame()).toContain('boom: something went wrong');
+      expect(frame).toContain('Last lines:');
+      expect(frame).toContain('boom: something went wrong');
     } finally {
       await removeTestContainer(id);
     }
@@ -190,10 +213,17 @@ describeE2E('E2E — recreate with the fix', () => {
       // Straight to the review, with the changed row marked.
       await ui.waitForText('Review and confirm', { label: 'the review step' });
       await ui.waitForText('changed by CDD', { label: 'the changed marker' });
-      expect(ui.frame()).toContain('POSTGRES_PASSWORD');
+      const frame = await ui.waitFor(
+        (f) => f.includes('POSTGRES_PASSWORD') && f.includes(`${name}-2`),
+        {
+          timeout: 10000,
+          label: 'the review rows showing the applied fix',
+        }
+      );
+      expect(frame).toContain('POSTGRES_PASSWORD');
 
       // And it went to name-2: the old container still owns the name.
-      expect(ui.frame()).toContain(`${name}-2`);
+      expect(frame).toContain(`${name}-2`);
     } finally {
       await removeTestContainer(id);
     }
@@ -212,8 +242,14 @@ describeE2E('E2E — recreate with the fix', () => {
       await ui.press(KEY.enter); // create
 
       // Asked, not done. The failed container may hold something unread.
-      await ui.waitForText('Delete', { label: 'the cleanup question' });
-      expect(ui.frame()).toContain(name);
+      const cleanupFrame = await ui.waitFor(
+        (f) => f.includes('Delete') && f.includes(name),
+        {
+          timeout: 10000,
+          label: 'the cleanup question naming the failed container',
+        }
+      );
+      expect(cleanupFrame).toContain(name);
 
       // Answering "no" leaves it in place.
       await ui.press('n');

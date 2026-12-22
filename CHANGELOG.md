@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [5.2.0] - 2026-12-22
+
+The Projects view is real now. Containers created by Docker Compose are grouped under their project, with a summary of the whole project and the existing actions applied to the group. Images remains a placeholder.
+
+The Projects view can now also operate Compose projects. Docker Compose becomes CDD's first external optional dependency: when it is missing, the Compose actions disappear, the view explains why, and the rest of CDD keeps working unchanged.
+
+### Added
+- **Projects view groups containers by Docker Compose project.** CDD groups them using the `com.docker.compose.project` and `com.docker.compose.service` labels. Containers without project labels appear under **Loose** at the end. (TASK-13)
+- **Project summaries**: each header shows a state symbol and running count — up, partial, failing (naming the failing service(s)) or down/stopped. (TASK-13)
+- **Fold and unfold with `Enter` / `→`**; the folded state is kept across refreshes. Services show the Compose service name instead of the full container name. (TASK-13)
+- **Grouped `I` / `P` / `R` actions** on a project header act on the whole project; on a service or loose row they act only on that container. Only containers in an actionable state are targeted, batches run sequentially with visible progress, a failure does not stop the rest and failed containers are named at the end, and only one batch runs at a time. (TASK-13)
+- **The view states that starting containers only starts the existing ones**; it does not recreate them from the YAML file. (TASK-13)
+- **Operate Compose projects from the Projects view.** On a project header, `U` runs `docker compose up -d`, `D` runs `docker compose down`, `R` runs `docker compose restart` and `B` rebuilds with `docker compose build --no-cache` followed by `docker compose up -d --force-recreate`; on a service or loose row `R` keeps the container/batch restart and `I`/`P` are unchanged.
+- **Disk Compose projects in the current folder and known working dirs.** CDD discovers `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml` only in `process.cwd()` and known `working_dir`s (never recursive), plus a matching override file loaded automatically as a second `-f`. Discovery runs when entering the view and after each command, never on the 3-second poll. They appear under **In this folder** as `never started` with their service count; broken YAML or missing variables still show the project with its Compose error.
+- **Every Compose action shows the exact command and waits for `Enter` / `Esc`.** `D` and `B` state that volumes are preserved; CDD never uses `-v`, `--volumes`, `--remove-orphans`, `--rmi` or `builder prune`, and if `B`'s build fails or is cancelled, `up` does not run.
+- **Real project identity from labels.** `-p` with the raw project name, every `config_files` path with `-f` in order, `working_dir` as cwd and `--env-file` when the environment-file label exists; untrusted labels are validated (safe name, absolute existing paths) and output is sanitized. Custom compose filenames remembered from labels stay available after `down` during the session, and two `-p` projects sharing a file remain independent.
+- **Live output panel.** Sanitized output (`COMPOSE_ANSI=never`, `COMPOSE_PROGRESS=plain`) with a bounded buffer shared with the log retention policy, long errors that wrap and keep the useful tail, and a frame that stays within 80x24 and 80x15.
+- **`Ctrl+C` cancels a running command without closing CDD**, killing the whole process group (`SIGTERM`, then `SIGKILL` after a grace period) and warning the project may be left partially up. Quitting with `q`, `SIGTERM` or `SIGHUP` leaves no orphan processes; only one Compose process runs at a time and no batch action runs while it does. The view refreshes automatically after each command.
+- **Docker Compose is an optional dependency.** Without the Compose plugin, or without an accessible compose file for a label project, `U`/`D`/`B` are hidden, `R` on a project header keeps the container batch restart, and the UI explains why with the install link — everything else in CDD works unchanged.
+
+### Fixed
+- **Project batch messages stay on one row and use Compose service names.** Failure messages list at most three services plus `+N more`, keeping only the first failure's short Docker reason, and progress messages also use the service names. (TASK-13)
+- **The log viewer title stays pinned to the container whose logs were opened**, even when that container disappears on refresh and the selection moves, in both Containers and Projects. (TASK-13)
+- **The key hints no longer break in narrow terminals.** They are cut cleanly with `? more` instead of losing brackets at 80 columns.
+
+### Security
+- **`es-toolkit` (pulled in by `ink`) updated to 1.54.0** for a code injection advisory in its `template` helper. (GHSA-mc5p-3gj7-h877)
+- **Building CDD from source now needs pnpm 12.10 or newer**, because older 12.x versions have a path traversal advisory. It does not affect the published package. (GHSA-jg5c-8mvg-5wph)
+
 ## [5.0.0] - 2026-11-05
 
 The interface is now organised in views by subject, inside a frame that never goes away. Before, opening something (the creation wizard, the logs) replaced the whole screen and you lost sight of the header and the list. Now the header, the tabs and the key hints stay put and what you open appears inside them. This is the major jump of the roadmap: the shape of the app changes, `Tab` and the digits mean something new, and `App.jsx` is rewritten.

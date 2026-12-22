@@ -75,6 +75,32 @@ describe('Header', () => {
     );
     expect(getByText(STRINGS.filter.summary(12, 25, 'pg'))).toBeTruthy();
   });
+
+  test.each([
+    [0, '0 projects found'],
+    [1, '1 project found'],
+    [3, '3 projects found'],
+  ])(
+    'projectCount=%i renders the project summary instead of the container one',
+    async (projectCount, expected) => {
+      const Header = await loadHeader(() => '4.7.1');
+      const { getByText, queryByText } = render(
+        <Header totalCount={5} projectCount={projectCount} />
+      );
+      expect(getByText(expected)).toBeTruthy();
+      expect(getByText(STRINGS.projectFound(projectCount))).toBeTruthy();
+      expect(queryByText(STRINGS.containerFound(5))).toBeNull();
+    }
+  );
+
+  test('projectCount wins over an active query summary', async () => {
+    const Header = await loadHeader(() => '4.7.1');
+    const { getByText, queryByText } = render(
+      <Header totalCount={5} query="pg" projectCount={2} />
+    );
+    expect(getByText(STRINGS.projectFound(2))).toBeTruthy();
+    expect(queryByText(STRINGS.filter.summary(0, 5, 'pg'))).toBeNull();
+  });
 });
 
 // The query is what the user typed, but it can also be a paste: a terminal
@@ -158,7 +184,10 @@ describe('Header — the update badge', () => {
     const Header = await loadHeader(() => '4.7.1');
     const without = render(<Header sortMode="state" />);
     const withBadge = render(
-      <Header sortMode="state" update={{ status: 'available', latest: '9.0.0' }} />
+      <Header
+        sortMode="state"
+        update={{ status: 'available', latest: '9.0.0' }}
+      />
     );
     // The right-hand column is the second child of the outer Box; the badge
     // nests inside the version Text, so the column's row count is unchanged.

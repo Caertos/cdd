@@ -5,6 +5,8 @@
  * @module keymap
  */
 
+import { STRINGS } from './strings.js';
+
 /**
  * Context identifiers. In each instant CDD is in exactly one context.
  * @typedef {'list'|'projects'|'images'|'filter'|'wizard'|'wizard-list'|'wizard-discard'|'wizard-review'|'logs'|'logs-search'|'confirm'|'help'|'debug'|'confirm-quit'|'confirm-update'|'disconnected'} ContextId
@@ -217,10 +219,112 @@ export const KEYMAP = {
     VIEW_PREV_BINDING,
     VIEW_GOTO_BINDING,
   ],
-  // The projects and images views have no list keys yet: only the global
-  // view-switching, quit and help bindings apply there.
-  projects: [VIEW_NEXT_BINDING, VIEW_PREV_BINDING, VIEW_GOTO_BINDING, APP_QUIT_BINDING, APP_HELP_BINDING],
-  images: [VIEW_NEXT_BINDING, VIEW_PREV_BINDING, VIEW_GOTO_BINDING, APP_QUIT_BINDING, APP_HELP_BINDING],
+  // The projects view: project-level actions in HUD-priority order. The
+  // containers view keeps its own list context; keys here resolve only when
+  // the project selection supports them.
+  projects: [
+    {
+      id: 'container.start',
+      keys: ['i'],
+      label: STRINGS.projects.bindings.start.label,
+      help: STRINGS.projects.bindings.start.help,
+      priority: 90,
+      when: (s) => Boolean(s.projectHasSelection),
+    },
+    {
+      id: 'container.stop',
+      keys: ['p'],
+      label: STRINGS.projects.bindings.stop.label,
+      help: STRINGS.projects.bindings.stop.help,
+      priority: 85,
+      when: (s) => Boolean(s.projectHasSelection),
+    },
+    {
+      id: 'container.restart',
+      keys: ['r', 'R', 'shift+R'],
+      label: STRINGS.projects.bindings.restart.label,
+      help: STRINGS.projects.bindings.restart.help,
+      priority: 80,
+      when: (s) =>
+        Boolean(s.projectHasSelection) && s.projectComposeReady !== true,
+    },
+    {
+      id: 'project.compose.up',
+      keys: ['u', 'U', 'shift+U'],
+      label: STRINGS.projects.bindings.up.label,
+      help: STRINGS.projects.bindings.up.help,
+      priority: 88,
+      when: (s) => s.projectComposeReady === true,
+    },
+    {
+      id: 'project.compose.down',
+      keys: ['d', 'D', 'shift+D'],
+      label: STRINGS.projects.bindings.down.label,
+      help: STRINGS.projects.bindings.down.help,
+      priority: 84,
+      when: (s) => s.projectComposeReady === true,
+    },
+    {
+      id: 'project.compose.restart',
+      keys: ['r', 'R', 'shift+R'],
+      label: STRINGS.projects.bindings.composeRestart.label,
+      help: STRINGS.projects.bindings.composeRestart.help,
+      priority: 80,
+      when: (s) => s.projectComposeReady === true,
+    },
+    {
+      id: 'project.compose.rebuild',
+      keys: ['b', 'B', 'shift+B'],
+      label: STRINGS.projects.bindings.rebuild.label,
+      help: STRINGS.projects.bindings.rebuild.help,
+      priority: 82,
+      when: (s) => s.projectComposeReady === true,
+    },
+    {
+      id: 'project.toggle',
+      keys: ['enter', 'right'],
+      label: STRINGS.projects.bindings.toggle.label,
+      help: STRINGS.projects.bindings.toggle.help,
+      priority: 70,
+      when: (s) => Boolean(s.projectHasProject),
+    },
+    {
+      id: 'container.logs',
+      keys: ['l'],
+      label: STRINGS.projects.bindings.logs.label,
+      help: STRINGS.projects.bindings.logs.help,
+      priority: 45,
+      when: (s) => Boolean(s.projectHasService),
+    },
+    {
+      id: 'nav.up',
+      keys: ['up'],
+      label: 'Previous',
+      help: 'Move selection up',
+      priority: 40,
+    },
+    {
+      id: 'nav.down',
+      keys: ['down'],
+      label: 'Next',
+      help: 'Move selection down',
+      priority: 40,
+    },
+    VIEW_NEXT_BINDING,
+    VIEW_PREV_BINDING,
+    VIEW_GOTO_BINDING,
+    APP_QUIT_BINDING,
+    APP_HELP_BINDING,
+  ],
+  // The images view has no list keys yet: only the global view-switching,
+  // quit and help bindings apply there.
+  images: [
+    VIEW_NEXT_BINDING,
+    VIEW_PREV_BINDING,
+    VIEW_GOTO_BINDING,
+    APP_QUIT_BINDING,
+    APP_HELP_BINDING,
+  ],
   // The filter field. Almost every character is text and is resolved before
   // the keymap (see useControls' handleFilterKey), so only the two control keys
   // — and Help — live here. Enter keeps the query, Esc clears it (§3.1, §5.6).
@@ -572,6 +676,44 @@ export const KEYMAP = {
       priority: 80,
     },
   ],
+  // The process panel (Compose command output): it owns input while open.
+  process: [
+    {
+      id: 'process.confirm',
+      keys: ['enter'],
+      label: STRINGS.projects.compose.keys.confirm.label,
+      help: STRINGS.projects.compose.keys.confirm.help,
+      priority: 90,
+      when: (s) => s.composeStatus === 'confirming',
+    },
+    {
+      id: 'process.cancel',
+      keys: ['escape'],
+      label: STRINGS.projects.compose.keys.cancel.label,
+      help: STRINGS.projects.compose.keys.cancel.help,
+      priority: 85,
+      when: (s) => s.composeStatus === 'confirming',
+    },
+    {
+      id: 'process.interrupt',
+      keys: ['ctrl+c', 'escape'],
+      label: STRINGS.projects.compose.keys.interrupt.label,
+      help: STRINGS.projects.compose.keys.interrupt.help,
+      priority: 90,
+      when: (s) => s.composeStatus === 'running',
+    },
+    {
+      id: 'process.dismiss',
+      keys: ['enter', 'escape'],
+      label: STRINGS.projects.compose.keys.dismiss.label,
+      help: STRINGS.projects.compose.keys.dismiss.help,
+      priority: 90,
+      when: (s) =>
+        s.composeStatus === 'done' ||
+        s.composeStatus === 'failed' ||
+        s.composeStatus === 'cancelled',
+    },
+  ],
   help: [
     {
       id: 'help.close',
@@ -716,9 +858,11 @@ export const KEYMAP = {
  * @param {string} [state.launchStatus] - Launcher state: 'idle'|'confirming'|'launching'|'waiting'|'ready'|'failed'|'timeout'
  * @param {boolean} [state.updateConfirming] - The "update CDD" yes/no is on screen
  * @param {string} [state.view] - The active view: 'containers' (default), 'projects' or 'images'
+ * @param {string} [state.composeStatus] - Compose runner status: 'idle'|'confirming'|'running'|'done'|'failed'|'cancelled'
  * @returns {ContextId}
  */
 export function getActiveContext(state) {
+  if (state.composeStatus && state.composeStatus !== 'idle') return 'process';
   if (state.confirmErase) return 'confirm';
   if (state.showHelp) return 'help';
   if (state.showLogs) return state.logSearchOpen ? 'logs-search' : 'logs';

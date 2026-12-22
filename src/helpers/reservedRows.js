@@ -67,6 +67,24 @@ export function logViewLines(terminalRows) {
   return Math.max(1, terminalRows - chromeRows(terminalRows) - 4);
 }
 
+// Border(2) + title(1) + hint(1) + a handful of output rows: the process
+// panel's height when the terminal cannot be measured.
+export const DEFAULT_PROCESS_PANEL_ROWS = 12;
+
+/**
+ * Total rows the process panel may occupy: every row the rest of the shell
+ * leaves over, border included. Never below one row; a fixed default when the
+ * terminal height is not measurable, because the panel still has to draw
+ * something finite.
+ *
+ * @param {number} terminalRows - Terminal height
+ * @returns {number}
+ */
+export function processPanelRows(terminalRows) {
+  if (!Number.isFinite(terminalRows)) return DEFAULT_PROCESS_PANEL_ROWS;
+  return Math.max(1, terminalRows - chromeRows(terminalRows));
+}
+
 // Border(2) + title(1) + hint(1) + blank(1): the help panel without its keys.
 export const HELP_CHROME_ROWS = 5;
 
@@ -103,6 +121,7 @@ export function helpPanelRows(terminalRows, bindingCount, otherRows) {
  * @param {boolean} [options.showLogs=false] - Logs panel is visible
  * @param {number} [options.logLines] - Log lines the panel shows
  * @param {number} [options.helpRows] - Height of the help panel, 0 when closed
+ * @param {number} [options.extraRows=0] - Extra rows the active view reserves
  * @param {boolean} [options.compact=false] - Compact shell: drops COMPACT_SAVED_ROWS
  * @returns {number} Reserved rows
  */
@@ -115,6 +134,7 @@ export function reservedRows({
   showLogs = false,
   logLines = LOG_VIEW_LINES,
   helpRows = 0,
+  extraRows = 0,
   compact = false,
 } = {}) {
   return (
@@ -126,6 +146,7 @@ export function reservedRows({
     (hasDiagnosis ? DIAGNOSTIC_PANEL_ROWS : 0) +
     (showDebug ? DEBUG_PANEL_ROWS : 0) +
     (showLogs ? 4 + logLines : 0) +
-    helpRows
+    helpRows +
+    (Number.isFinite(extraRows) ? extraRows : 0)
   );
 }

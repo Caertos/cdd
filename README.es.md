@@ -13,15 +13,17 @@
 
 ---
 
-## 🎉 Novedades en v5.0
+## 🎉 Novedades en v5.2
 
-**La interfaz se organiza en vistas, dentro de un marco que nunca desaparece.**
+**La pestaña Proyectos ya es real: mira tus proyectos de Docker Compose y manéjalos.**
 
-- **Tres pestañas bajo la cabecera:** Contenedores, Proyectos e Imágenes. `Tab` / `Shift+Tab` cambian entre ellas y `1`, `2`, `3` van directo a una. Proyectos e Imágenes son marcadores por ahora.
-- **Nada reemplaza ya la pantalla.** El asistente de creación y los logs se abren dentro de la vista, con la cabecera, las pestañas y las teclas a la vista.
-- **Cada vista conserva su estado.** Cambia de pestaña y vuelve: la selección, el filtro y el orden siguen como los dejaste.
-- **Tus teclas son las mismas.** Cada acción conserva su tecla y actúa en Contenedores; ver [Vistas](#vistas).
-- **Los terminales pequeños siguen funcionando.** Con menos de 20 filas desaparecen el pie y el margen, y se conservan la cabecera, las pestañas y las teclas.
+- **Contenedores agrupados por proyecto.** Cada proyecto dice cuántos de sus servicios están en marcha y nombra los que fallaron. `Enter` lo pliega, y `I`, `P`, `R` actúan sobre todo el grupo.
+- **Compose sin salir de CDD.** Sobre un proyecto, `U` lo levanta, `D` lo baja, `R` lo reinicia y `B` lo reconstruye desde cero, sin caché.
+- **Antes ves el comando exacto.** No se ejecuta nada hasta que pulsas `Enter`, la salida se ve en vivo y `Ctrl+C` lo cancela sin cerrar CDD.
+- **Tus datos se quedan.** `D` y `B` nunca tocan los volúmenes.
+- **También salen los proyectos que nunca levantaste.** Abre CDD en una carpeta con un archivo de Compose y aparece en **In this folder**, listo para `U`.
+
+Docker Compose es opcional: sin él esas teclas no aparecen y lo demás funciona igual. Ver [Proyectos](#proyectos).
 
 **Requiere Node 22 o superior** (`ink` 8 y `chalk` 6 lo necesitan).
 
@@ -34,7 +36,9 @@ Las notas de versiones anteriores se guardan en [`CHANGELOG.md`](CHANGELOG.md).
 - 🐳 Vista en vivo de todos los contenedores Docker con estadísticas de CPU/memoria
 - 🔄 Auto-refresco cada pocos segundos — siempre actualizado
 - ⌨️ Acciones controladas por teclado: iniciar, detener, reiniciar, ver logs, eliminar
-- 🗂️ Vistas — pestañas Contenedores, Proyectos e Imágenes; la cabecera y las pestañas siempre visibles
+- 🗂️ Vistas — pestañas Contenedores, Proyectos e Imágenes; Proyectos agrupa los contenedores por proyecto de Docker Compose y encuentra archivos Compose en la carpeta actual, y la cabecera y las pestañas siempre están visibles
+- 📦 **Proyectos** — contenedores agrupados por proyecto de Docker Compose, más archivos Compose encontrados en la carpeta actual y en los directorios de trabajo conocidos; resumen de estado, plegado y acciones en grupo (`I`, `P`, `R`); Imágenes sigue siendo un marcador
+- 🐳 **Proyectos Compose** — `U` levantar, `D` bajar, `R` reiniciar y `B` reconstruir en una cabecera de proyecto, mostrando siempre el comando exacto, con volúmenes conservados, salida saneada en vivo y cancelación con `Ctrl+C`; Docker Compose es opcional
 - 🎨 **Veredictos de salud** — running, starting, stopped, crashed, crash-loop, restarting o unhealthy, leídos de los propios datos de Docker
 - ⚪ Detenido vs caído — un contenedor que paraste tú se ve gris; el rojo se reserva para fallos reales
 - 🔍 **Explica por qué falló** — un panel con la causa probable y las últimas líneas del log, sin que tengas que pedirlo
@@ -81,7 +85,7 @@ Usa `↑` / `↓` para navegar por los contenedores. El **HUD** en la parte infe
 
 ### Vistas
 
-Bajo la cabecera hay tres pestañas, siempre visibles: **Contenedores**, **Proyectos** e **Imágenes**. Proyectos e Imágenes son marcadores por ahora y llegarán en próximas versiones. Cada acción conserva su tecla (`C` crear, `L` logs…) y solo actúa en Contenedores.
+Bajo la cabecera hay tres pestañas, siempre visibles: **Contenedores**, **Proyectos** e **Imágenes**. Proyectos agrupa tus contenedores por proyecto de Docker Compose, encuentra archivos Compose en la carpeta actual y en los directorios de trabajo conocidos, y puede operarlos con Docker Compose; Imágenes sigue siendo un marcador. Cada acción conserva su tecla (`C` crear, `L` logs…); las acciones de contenedor también funcionan sobre proyectos (ver [Proyectos](#proyectos)).
 
 | Tecla              | Acción                                            |
 | ------------------ | ------------------------------------------------- |
@@ -90,6 +94,51 @@ Bajo la cabecera hay tres pestañas, siempre visibles: **Contenedores**, **Proye
 | `?` `Q`            | Ayuda y salir, en todas las vistas                |
 
 El asistente de creación, la ayuda y los logs se abren dentro de la vista, con la cabecera y las pestañas a la vista (`Tab` dentro del asistente sigue buscando en Docker Hub o insertando una variable de entorno; no cambia de vista). En un terminal de menos de 20 filas se quitan el pie y el margen interior; la cabecera, las pestañas y las teclas se conservan. Al cambiar de vista y volver, la selección, el filtro y el orden siguen como los dejaste.
+
+### Proyectos
+
+Proyectos tiene dos fuentes:
+
+- **Proyectos con contenedores** — agrupados por proyecto de Docker Compose desde las etiquetas que escribe Compose (`com.docker.compose.project` y `com.docker.compose.service`). Los contenedores sin etiquetas de proyecto aparecen bajo **Loose** al final.
+- **Archivos Compose en disco** — encontrados solo en el directorio donde se inició CDD (`process.cwd()`) y en los `working_dir` conocidos (de las etiquetas de contenedores y de proyectos recordados durante la sesión). CDD no rastrea el disco ni los subdirectorios. Aparecen bajo **In this folder** como `never started` con `compose.yaml · 4 services defined`; si el YAML o una variable están rotos, el proyecto se sigue mostrando con su error de Compose. La búsqueda se ejecuta al entrar en la vista y después de cada comando, nunca en el refresco de 3 segundos.
+
+Cada cabecera de proyecto muestra su estado y cuántos contenedores están en marcha:
+
+| Símbolo | Estado | Significado |
+| ------- | ------ | ----------- |
+| `●` verde | En marcha | Todos los contenedores están corriendo |
+| `◐` amarillo | Parcial | Algunos contenedores corren y otros no |
+| `●` rojo | Con fallos | Al menos un contenedor falla; el resumen nombra el servicio o servicios que fallan |
+| `○` gris | Detenido | Ningún contenedor está corriendo |
+| `◇` gris | Nunca levantado | Proyecto Compose encontrado en disco sin contenedores creados todavía |
+
+El resumen dice `3 of 3 running`, `1 of 3 running · db failed` o `stopped` (`never started` para un proyecto de disco). Los servicios muestran el nombre del servicio de Compose (`db`) en lugar del nombre completo del contenedor. El plegado de cada proyecto se conserva entre refrescos.
+
+| Tecla | Acción |
+| ----- | ------ |
+| `↑` / `↓` | Navegar cabeceras de proyecto y filas de servicio como una sola lista |
+| `Enter` / `→` | Plegar o desplegar el proyecto seleccionado |
+| `I` | Arrancar los contenedores parados de la selección |
+| `P` | Detener los contenedores en marcha de la selección |
+| `U` | Levantar el proyecto seleccionado: `docker compose up -d` |
+| `D` | Bajar el proyecto seleccionado: `docker compose down` |
+| `R` | Reiniciar el proyecto seleccionado (`docker compose restart`), o el contenedor/lote seleccionado si no es una cabecera |
+| `B` | Reconstruir el proyecto seleccionado: `docker compose build --no-cache` y después `docker compose up -d --force-recreate` |
+| `L` | Ver los logs del servicio seleccionado |
+
+`I` y `P` actúan sobre todo el proyecto cuando hay una cabecera de proyecto seleccionada, y solo sobre ese contenedor cuando hay una fila de servicio o un contenedor suelto seleccionado. Solo se toman los contenedores en un estado accionable. El lote se ejecuta de uno en uno con progreso visible; un fallo no detiene al resto y al final se nombran los contenedores que fallaron. Solo se ejecuta un lote a la vez.
+
+`U`, `D`, `R` y `B` actúan sobre una cabecera de proyecto cuando CDD puede resolver el proyecto a un comando de Compose. Sobre una fila de servicio o suelta `R` reinicia ese contenedor y `U`, `D` y `B` no se ofrecen. Arrancar contenedores con `I` solo arranca los que ya existen; no los recrea a partir del archivo YAML.
+
+**Toda acción de Compose muestra primero el comando exacto.** CDD muestra siempre el comando que va a ejecutar (los dos comandos en `B`) y espera `Enter` para ejecutarlo o `Esc` para cancelar. `D` y `B` avisan explícitamente de que los volúmenes se conservan y no se tocan. CDD nunca usa `-v`, `--volumes`, `--remove-orphans`, `--rmi` ni `builder prune`. Si `build` en `B` falla o se cancela, `up` no se ejecuta y los contenedores que estaban en marcha siguen como estaban.
+
+**Identidad del proyecto.** Para un proyecto con contenedores, CDD usa la identidad que Compose escribió en las etiquetas: el nombre crudo `-p`, todas las rutas de `com.docker.compose.project.config_files` con `-f` en su orden, `working_dir` como directorio de trabajo y `--env-file` cuando existe la etiqueta `com.docker.compose.project.environment_file`. Para un proyecto encontrado en disco, CDD usa la precedencia de archivos de Compose (`compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml`); si existe un override (`compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`, `docker-compose.override.yaml`), se carga automáticamente como segundo `-f`. Los nombres de archivo personalizados recordados de las etiquetas siguen disponibles tras `down` durante la sesión, y dos proyectos con nombres `-p` distintos que comparten un archivo siguen siendo independientes. Las etiquetas son datos no confiables: el nombre del proyecto debe ser seguro y cada ruta absoluta y existente; la salida se sanea antes de llegar a la terminal.
+
+**Panel de salida en vivo.** Mientras un comando corre, su salida se muestra en vivo y saneada (`COMPOSE_ANSI=never`, `COMPOSE_PROGRESS=plain`) en un panel cuyo buffer está acotado por los mismos límites de retención que el visor de logs (`CDD_LOG_BUFFER_BYTES`, `CDD_LOG_MAX_LINES`) y avisa cuando se descartaron líneas anteriores. Los errores largos se reparten en varias filas y conservan visible la parte útil; el marco no supera la terminal a 80x24 ni 80x15, incluida la confirmación de `B` con rutas largas. Solo se ejecuta un proceso de Compose a la vez y ningún lote corre mientras está en marcha. Al terminar un comando la vista se actualiza automáticamente.
+
+**Cancelar y salir.** `Ctrl+C` (o `Esc`) con un comando en marcha lo cancela sin cerrar CDD: CDD envía `SIGTERM` a todo el grupo de procesos y `SIGKILL` tras un periodo de gracia, y avisa de que el proyecto puede quedar a medias. Salir con `q`, `SIGTERM` o `SIGHUP` no deja procesos huérfanos.
+
+**Docker Compose es opcional.** Si el plugin de Compose no está disponible, o un proyecto de etiquetas no tiene un archivo compose accesible, `U`, `D` y `B` no aparecen, `R` en la cabecera del proyecto conserva el reinicio por lotes de contenedores y la vista explica por qué con el enlace de instalación (`docs.docker.com/compose/install`). El resto de CDD funciona igual.
 
 ### Lista de Contenedores
 
@@ -301,6 +350,7 @@ Escribe `exit` o presiona `Ctrl+D` para salir del shell y volver al dashboard de
 
 - Node.js >= 22
 - Docker instalado y ejecutándose (CDD se conecta al socket local de Docker)
+- Opcional: el [plugin de Docker Compose](https://docs.docker.com/compose/install) — solo se necesita para operar proyectos (`U` levantar, `D` bajar, `R` reiniciar, `B` reconstruir) y para descubrir archivos Compose en disco. Sin él, el resto de CDD funciona igual y las teclas de Compose se ocultan con una explicación.
 
 ---
 
@@ -363,6 +413,7 @@ Un valor que no sea un entero positivo se ignora. Al llegar al techo se descarta
 
 - **¿No ves contenedores?** Si Docker está ejecutándose pero no hay contenedores, puede que no tengas ninguno ejecutándose o creado. Presiona `C` para crear uno. Si Docker no es accesible, CDD ahora muestra una pantalla de error clara con instrucciones para solucionarlo.
 - **¿Error de conexión con Docker?** CDD mostrará "Can't reach Docker" con pasos específicos para resolverlo. Presiona `R` para reintentar después de solucionar el problema, espera la cuenta atrás en vivo o presiona `Q` para salir.
+- **¿Faltan las teclas de Compose (`U`, `D`, `B`)?** CDD necesita el plugin de Docker Compose para operar proyectos y descubrir archivos en disco. Instálalo desde `https://docs.docker.com/compose/install`; el resto de CDD sigue funcionando sin él.
 - **¿El panel dice "No lo reconozco"?** CDD solo explica lo que su catálogo de reglas reconoce, y prefiere admitirlo antes que adivinar. Las últimas líneas están ahí mismo — presiona `L` para el log completo.
 - **¿No aparece `F`?** La tecla solo aparece cuando el diagnóstico trae un arreglo. La mayoría de las causas se explican pero no se pueden reparar (una imagen sin comando, un volumen denegado), y una tecla que abre un asistente sin nada que cambiar sería ruido.
 - **`F` dice que no pudo leer la configuración del contenedor?** CDD se niega a recrear un contenedor cuya configuración no pudo leer, en vez de construir uno sin variables — que moriría igual. Presiona `C` para crear uno desde cero.

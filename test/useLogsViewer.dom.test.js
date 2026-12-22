@@ -608,3 +608,43 @@ describe('useLogsViewer — noisy container warning (TASK-11)', () => {
   });
 });
 
+describe('useLogsViewer — container remembered for the title (DEFECT B)', () => {
+  const alpha = { id: 'id-alpha', name: 'alpha' };
+  const beta = { id: 'id-beta', name: 'beta' };
+
+  test('openLogs remembers that exact container object', () => {
+    const hook = renderHook(() => useLogsViewer());
+    act(() => {
+      hook.result.current.openLogs({ containerId: alpha.id, container: alpha });
+    });
+    expect(hook.result.current.container).toBe(alpha);
+  });
+
+  test('unrelated re-renders and state updates keep the same container', () => {
+    const hook = renderHook(({ tick }) => useLogsViewer(), {
+      initialProps: { tick: 0 },
+    });
+    act(() => {
+      hook.result.current.openLogs({ containerId: alpha.id, container: alpha });
+    });
+    act(() => hook.result.current.appendLogs(['a', 'b']));
+    act(() => hook.result.current.scrollLogs(1));
+    act(() => hook.result.current.openSearch());
+    hook.rerender({ tick: 1 });
+    expect(hook.result.current.container).toBe(alpha);
+  });
+
+  test('closeLogs clears it and reopening with another container replaces it', () => {
+    const hook = renderHook(() => useLogsViewer());
+    act(() => {
+      hook.result.current.openLogs({ containerId: alpha.id, container: alpha });
+    });
+    act(() => hook.result.current.closeLogs());
+    expect(hook.result.current.container).toBeNull();
+    act(() => {
+      hook.result.current.openLogs({ containerId: beta.id, container: beta });
+    });
+    expect(hook.result.current.container).toBe(beta);
+  });
+});
+

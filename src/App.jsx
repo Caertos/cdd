@@ -10,7 +10,7 @@
  * <App />
  */
 import React, { useEffect } from 'react';
-import { Text, useApp } from 'ink';
+import { Text, useApp, useStdout } from 'ink';
 import { setSuspendTerminal } from './helpers/appState.js';
 import { useContainers } from './hooks/useContainers.js';
 import { useContainerHealth } from './hooks/useContainerHealth.js';
@@ -23,6 +23,7 @@ import {
   logViewLines,
   helpPanelRows,
   chromeRows,
+  processPanelRows,
   MIN_LIST_ROWS_WITH_DIAGNOSIS,
   HELP_CHROME_ROWS,
   COMPACT_ROWS,
@@ -38,6 +39,18 @@ import Footer from './components/Footer.jsx';
 import { ContainersView } from './views/ContainersView.jsx';
 import { ProjectsView } from './views/ProjectsView.jsx';
 import { ImagesView } from './views/ImagesView.jsx';
+
+/**
+ * Terminal width in columns, or undefined when stdout does not expose a
+ * measurable width (non-TTY run).
+ *
+ * @returns {number|undefined}
+ */
+function useTerminalColumns() {
+  const { stdout } = useStdout();
+  const columns = stdout?.columns;
+  return Number.isFinite(columns) && columns > 0 ? columns : undefined;
+}
 
 /**
  * Whether the diagnosis panel fits: it needs a failing container to talk
@@ -60,6 +73,27 @@ function shouldShowDiagnosis(controls, connection, terminalRows, compact) {
   );
 }
 
+// KeyHUD estimates each item as key + label + 4 columns but renders it with
+// a 2-column gap (key + label + 5), and appends "? more" (9 columns with its
+// gap) when truncated. Reserving that overhead keeps the bar on one line and
+// lets KeyHUD truncate cleanly instead of shrinking items and wrapping
+// "? more" on narrow terminals.
+const HUD_OVERHEAD_COLUMNS = 16;
+
+/**
+ * Width KeyHUD may use inside the shell, or undefined when the terminal width
+ * cannot be measured (KeyHUD falls back to its own default).
+ *
+ * @param {number|undefined} columns - Terminal width
+ * @param {boolean} compact - Compact shell drops padding
+ * @returns {number|undefined}
+ */
+function hudMaxWidth(columns, compact) {
+  if (!Number.isFinite(columns) || columns <= 0) return undefined;
+  const inner = Math.max(1, Math.floor(columns) - (compact ? 2 : 4));
+  return Math.max(10, inner - HUD_OVERHEAD_COLUMNS);
+}
+
 /**
  * @param {Object} [props]
  * @param {number} [props.rows] - Fixed terminal height; tests use it because a
@@ -67,6 +101,7 @@ function shouldShowDiagnosis(controls, connection, terminalRows, compact) {
  */
 export default function App({ rows }) {
   const { suspendTerminal } = useApp();
+  const terminalColumns = useTerminalColumns();
   const { containers, connection } = useContainers();
   const { health, details } = useContainerHealth(containers);
   const launcher = useDockerLauncher();
@@ -100,24 +135,30 @@ export default function App({ rows }) {
   // "why is this container failing", and together they would not fit. It also
   // stays out when the terminal is too short to leave the list a few rows:
   // a frame as tall as the terminal makes Ink stack a copy of it per redraw.
-  const showDiagnosis = shouldShowDiagnosis(
-    controls,
-    connection,
-    terminalRows,
-    compact
-  );
+  const showDiagnosis =
+    controls.activeView === 'containers' &&
+    shouldShowDiagnosis(controls, connection, terminalRows, compact);
 
   // Help opens under the list, like the logs panel, and takes the logs
   // panel's place while it is open: both cannot fit, and the list is what the
   // help is about.
   const showHelpPanel = controls.showHelp && !controls.creatingContainer;
   const showLogsPanel = controls.showLogs && !showHelpPanel;
+  const isProjectsView = controls.activeView === 'projects';
+  const composeRunner = controls.composeRunner ?? controls.compose ?? null;
+  const processActive = Boolean(
+    composeRunner && composeRunner.status && composeRunner.status !== 'idle'
+  );
+  const noticeRows = Number.isFinite(controls.projectsNoticeLines)
+    ? controls.projectsNoticeLines
+    : 0;
   const layout = {
     showDebug: controls.showDebugLogs,
     isFiltering: controls.view.isFiltering,
     isStale: connection.isStale,
     hasMessage: Boolean(controls.message),
     compact,
+    extraRows: isProjectsView && !processActive ? 1 + noticeRows : 0,
   };
   const helpRows = showHelpPanel
     ? helpPanelRows(
@@ -174,7 +215,10 @@ export default function App({ rows }) {
       <HelpPanel
         context={controls.helpContext}
         bindings={controls.helpBindings}
-        maxRows={Math.max(HELP_CHROME_ROWS + 1, terminalRows - chromeRows(terminalRows))}
+        maxRows={Math.max(
+          HELP_CHROME_ROWS + 1,
+          terminalRows - chromeRows(terminalRows)
+        )}
       />
     ) : (
       <ContainerCreationPrompt
@@ -201,7 +245,19 @@ export default function App({ rows }) {
       />
     );
   } else if (controls.activeView === 'projects') {
-    viewContent = <ProjectsView />;
+    viewContent = (
+      <ProjectsView
+        controls={controls}
+        health={health}
+        connection={connection}
+        availableRows={availableRows}
+        showHelpPanel={showHelpPanel}
+        showLogsPanel={showLogsPanel}
+        helpRows={helpRows}
+        logLines={logLines}
+        processRows={processPanelRows(terminalRows)}
+      />
+    );
   } else if (controls.activeView === 'images') {
     viewContent = <ImagesView />;
   } else {
@@ -228,8 +284,13 @@ export default function App({ rows }) {
           <Header
             visibleCount={controls.view.visible.length}
             totalCount={controls.view.totalCount}
-            query={controls.view.query}
-            sortMode={controls.view.sortMode}
+            query={isProjectsView ? '' : controls.view.query}
+            sortMode={isProjectsView ? undefined : controls.view.sortMode}
+            projectCount={
+              isProjectsView
+                ? (controls.projects?.projects?.length ?? 0)
+                : undefined
+            }
             update={{ status: updater.status, latest: updater.latest }}
           />
           <Text> </Text>
@@ -237,7 +298,14 @@ export default function App({ rows }) {
       }
       nav={<ViewTabs views={controls.views} active={controls.activeView} />}
       content={viewContent}
-      hud={controls.creatingContainer ? null : <KeyHUD bindings={controls.keymapBindings} />}
+      hud={
+        controls.creatingContainer || processActive ? null : (
+          <KeyHUD
+            bindings={controls.keymapBindings}
+            maxWidth={hudMaxWidth(terminalColumns, compact)}
+          />
+        )
+      }
       footer={<Footer />}
     />
   );
