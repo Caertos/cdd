@@ -10,7 +10,7 @@
  * <App />
  */
 import React, { useEffect } from 'react';
-import * as Ink from 'ink';
+import { Text, useApp, useStdout } from 'ink';
 import { setSuspendTerminal } from './helpers/appState.js';
 import { useContainers } from './hooks/useContainers.js';
 import { useContainerHealth } from './hooks/useContainerHealth.js';
@@ -40,23 +40,15 @@ import { ContainersView } from './views/ContainersView.jsx';
 import { ProjectsView } from './views/ProjectsView.jsx';
 import { ImagesView } from './views/ImagesView.jsx';
 
-const Text = Ink.Text ?? Ink.default?.Text;
-const useApp = Ink.useApp ?? Ink.default?.useApp;
-// Namespace access keeps unit tests that mock `ink` without useStdout working:
-// when the hook is absent the terminal width stays unmeasured and KeyHUD uses
-// its own default.
-const useTerminalColumns = Ink.useStdout ?? Ink.default?.useStdout ?? null;
-
 /**
- * Terminal width in columns, or undefined when the stdout hook is missing or
- * does not expose a measurable width.
+ * Terminal width in columns, or undefined when stdout does not expose a
+ * measurable width (non-TTY run).
  *
  * @returns {number|undefined}
  */
-function readTerminalColumns() {
-  if (typeof useTerminalColumns !== 'function') return undefined;
-  const result = useTerminalColumns();
-  const columns = result?.stdout?.columns;
+function useTerminalColumns() {
+  const { stdout } = useStdout();
+  const columns = stdout?.columns;
   return Number.isFinite(columns) && columns > 0 ? columns : undefined;
 }
 
@@ -109,7 +101,7 @@ function hudMaxWidth(columns, compact) {
  */
 export default function App({ rows }) {
   const { suspendTerminal } = useApp();
-  const terminalColumns = readTerminalColumns();
+  const terminalColumns = useTerminalColumns();
   const { containers, connection } = useContainers();
   const { health, details } = useContainerHealth(containers);
   const launcher = useDockerLauncher();

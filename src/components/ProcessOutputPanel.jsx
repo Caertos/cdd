@@ -1,12 +1,8 @@
 import React from 'react';
-import * as Ink from 'ink';
+import { Box, Text, useStdout } from 'ink';
 import PropTypes from 'prop-types';
 import { STRINGS } from '../helpers/strings.js';
 import { sanitizeTerminalText } from '../helpers/sanitizeTerminalText.js';
-
-const Box = Ink.Box ?? Ink.default?.Box;
-const Text = Ink.Text ?? Ink.default?.Text;
-const useStdoutHook = Ink.useStdout ?? Ink.default?.useStdout ?? null;
 
 // Default total rows the panel draws, borders included, when the caller does
 // not pass a height.
@@ -863,9 +859,8 @@ function borderColorFor(status) {
  * @returns {JSX.Element|null}
  */
 export function ProcessOutputPanel(props) {
-  const stdoutResult = useStdoutHook ? useStdoutHook() : null;
-  const realColumns =
-    props.columns ?? stdoutResult?.stdout?.columns ?? undefined;
+  const { stdout } = useStdout();
+  const realColumns = props.columns ?? stdout?.columns ?? undefined;
   const layout = layoutProcessPanel({ ...props, columns: realColumns });
   if (!layout) return null;
   const { bordered, rows } = layout;

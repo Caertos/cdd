@@ -28,7 +28,7 @@ await jest.unstable_mockModule('ink', () => ({
   },
   useApp: () => ({ exit: mockExit }),
   useStdout: () => ({
-    stdout: { rows: 24, columns: 80, on: () => {}, off: () => {} },
+    stdout: { columns: undefined, rows: undefined, on: () => {}, off: () => {} },
   }),
   render: () => ({ unmount: () => {}, waitUntilExit: () => Promise.resolve() }),
 }));
