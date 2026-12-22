@@ -910,6 +910,36 @@ describe('useControls — projects view integration (TASK-13)', () => {
     expect(expose.current.messageColor).toBe('red');
   });
 
+  test('batch failure shows the Docker error reason, not its HTTP prefix', async () => {
+    mockStartContainer.mockRejectedValue(
+      new Error(
+        '(HTTP code 500) server error - failed to set up container networking: driver failed programming external connectivity on endpoint NOMBRE (HASH64): Bind for 0.0.0.0:18080 failed: port is already allocated'
+      )
+    );
+
+    const containers = [
+      composeContainer({
+        id: 'db1',
+        name: 'db1',
+        project: 'shop',
+        service: 'db',
+        state: 'exited',
+      }),
+    ];
+    const { expose } = await mount(containers);
+    act(() => {
+      triggerInput('', { tab: true });
+    });
+    await press('i');
+
+    expect(expose.current.message).toBe(
+      'Started 0 of 1. Failed: db (port is already allocated).'
+    );
+    expect(expose.current.message).not.toContain('HTTP code 500');
+    expect(expose.current.message).not.toContain('server error');
+    expect(expose.current.messageColor).toBe('red');
+  });
+
   test('batch message texts come from STRINGS and contain no task numbers', async () => {
     const containers = [
       composeContainer({

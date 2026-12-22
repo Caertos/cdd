@@ -25,7 +25,7 @@ import {
   applyFix,
 } from '../helpers/diagnostics/prefill.js';
 import { hostPortsOf } from '../helpers/portUtils.js';
-import { withContext } from '../helpers/errorMessage.js';
+import { withContext, shortReason } from '../helpers/errorMessage.js';
 import { DB_IMAGES } from '../helpers/constants.js';
 import { STRINGS } from '../helpers/strings.js';
 import { useContainerListView } from './useContainerListView.js';
@@ -106,26 +106,6 @@ function hasOpenList(creation) {
   return (
     creation.suggestions.length > 0 || (creation.hubResults ?? []).length > 0
   );
-}
-
-/** Longest short failure reason kept in a batch message, ellipsis included. */
-const SHORT_REASON_MAX = 32;
-
-/**
- * Compact, single-line reason for a failed batch attempt: terminal controls
- * removed, whitespace collapsed and the result capped so the message stays
- * readable on one terminal row.
- *
- * @param {unknown} error
- * @returns {string}
- */
-function shortReason(error) {
-  if (typeof error !== 'string') return '';
-  const collapsed = sanitizeTerminalText(error).replace(/\s+/g, ' ').trim();
-  if (!collapsed) return '';
-  const chars = [...collapsed];
-  if (chars.length <= SHORT_REASON_MAX) return collapsed;
-  return `${chars.slice(0, SHORT_REASON_MAX - 1).join('')}…`;
 }
 
 /** Colour of the message line for an update-flow status. */
