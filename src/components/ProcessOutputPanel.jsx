@@ -136,6 +136,333 @@ function markCut(text, width) {
   return `${chars.slice(0, width - 1).join('')}…`;
 }
 
+const COMPOSE_SUBCOMMANDS = new Set([
+  'up',
+  'down',
+  'restart',
+  'build',
+  'config',
+  'ps',
+  'logs',
+  'pull',
+  'push',
+  'run',
+  'exec',
+  'start',
+  'stop',
+  'rm',
+  'create',
+  'cp',
+  'images',
+  'top',
+  'version',
+  'ls',
+  'kill',
+  'pause',
+  'unpause',
+  'port',
+  'scale',
+  'watch',
+  'events',
+  'wait',
+  'attach',
+  'publish',
+  'stats',
+  'commit',
+  'convert',
+  'alpha',
+  'deploy',
+  'bridge',
+]);
+
+const COMPOSE_OPTIONS_WITH_VALUE = new Set([
+  '-f',
+  '--file',
+  '-p',
+  '--project-name',
+  '--project-directory',
+  '--env-file',
+  '--profile',
+  '--ansi',
+  '--progress',
+  '--parallel',
+  '--log-level',
+]);
+
+/**
+ * Split a displayed command into tokens, keeping double-quoted paths (with
+ * spaces) as one token and preserving the original quotes.
+ *
+ * @param {string} command
+ * @returns {string[]}
+ */
+function splitCommandTokens(command) {
+  const tokens = [];
+  let current = '';
+  let inQuotes = false;
+  let escaped = false;
+  for (const char of Array.from(command)) {
+    if (escaped) {
+      current += char;
+      escaped = false;
+      continue;
+    }
+    if (char === '\\' && inQuotes) {
+      current += char;
+      escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      inQuotes = !inQuotes;
+      current += char;
+      continue;
+    }
+    if (!inQuotes && /\s/.test(char)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+/**
+ * Index of the Compose subcommand token (up, down, build, ...), skipping the
+ * docker / compose prefix and global option values such as -f paths.
+ *
+ * @param {string[]} tokens
+ * @returns {number} -1 when the command has no recognizable subcommand
+ */
+function findComposeSubcommandIndex(tokens) {
+  let start = 0;
+  if (tokens[0] === 'docker' && tokens[1] === 'compose') start = 2;
+  else if (tokens[0] === 'docker-compose') start = 1;
+  let index = start;
+  let fallback = -1;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (COMPOSE_OPTIONS_WITH_VALUE.has(token)) {
+      index += 2;
+      continue;
+    }
+    if (token.startsWith('-')) {
+      index += 1;
+      continue;
+    }
+    if (COMPOSE_SUBCOMMANDS.has(token)) return index;
+    if (fallback === -1) fallback = index;
+    index += 1;
+  }
+  return fallback;
+}
+
+/**
+ * Whether a token looks like a path argument (absolute or containing slashes).
+ *
+ * @param {string} token
+ * @returns {boolean}
+ */
+function isPathLikeToken(token) {
+  const inner =
+    token.length >= 2 && token.startsWith('"') && token.endsWith('"')
+      ? token.slice(1, -1)
+      : token;
+  return inner.includes('/') || inner.includes('\\');
+}
+
+/**
+ * Abbreviate the middle of a path token with an ellipsis, preserving the
+ * path start and its basename (or tail) plus surrounding double quotes.
+ *
+ * @param {string} token
+ * @param {number} maxChars
+ * @returns {string}
+ */
+function shortenPathToken(token, maxChars) {
+  const chars = Array.from(token);
+  if (chars.length <= maxChars) return token;
+  if (maxChars <= 0) return '';
+  const quoted =
+    token.length >= 2 && token.startsWith('"') && token.endsWith('"');
+  const innerChars = quoted ? Array.from(token.slice(1, -1)) : chars;
+  const reserve = quoted && maxChars >= 3 ? 2 : 0;
+  const available = maxChars - reserve;
+  if (available <= 1) {
+    if (maxChars <= 1) return '…';
+    return `${innerChars[0] ?? ''}…`;
+  }
+  const inner = innerChars.join('');
+  const slash = inner.lastIndexOf('/');
+  const basename = slash >= 0 ? Array.from(inner.slice(slash + 1)) : [];
+  const dirChars = slash >= 0 ? Array.from(inner.slice(0, slash)) : innerChars;
+  if (basename.length > 0 && basename.length + 2 <= available) {
+    const headLength = available - basename.length - 2;
+    if (headLength >= 1) {
+      const head = dirChars.slice(0, headLength).join('');
+      const result = `${head}…/${basename.join('')}`;
+      return quoted ? `"${result}"` : result;
+    }
+  }
+  const keep = available - 1;
+  if (keep <= 0) return quoted ? '"…"' : '…';
+  const startLength = Math.max(1, Math.ceil(keep / 2));
+  const endLength = keep - startLength;
+  const start = innerChars.slice(0, startLength).join('');
+  const end = endLength > 0 ? innerChars.slice(-endLength).join('') : '';
+  const result = `${start}…${end}`;
+  return quoted ? `"${result}"` : result;
+}
+
+/**
+ * Keep the start of a string and mark the truncation with an ellipsis.
+ *
+ * @param {string} text
+ * @param {number} maxChars
+ * @returns {string}
+ */
+function fitStartWithEllipsis(text, maxChars) {
+  if (maxChars <= 0) return '';
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  if (maxChars === 1) return '…';
+  return `${chars.slice(0, maxChars - 1).join('')}…`;
+}
+
+/**
+ * Generic middle truncation for commands without a recognizable subcommand.
+ *
+ * @param {string} text
+ * @param {number} maxChars
+ * @returns {string}
+ */
+function fitMiddleWithEllipsis(text, maxChars) {
+  if (maxChars <= 0) return '';
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  if (maxChars === 1) return '…';
+  const keep = maxChars - 1;
+  const startLength = Math.max(1, Math.ceil(keep / 2));
+  const endLength = keep - startLength;
+  const start = chars.slice(0, startLength).join('');
+  const end = endLength > 0 ? chars.slice(-endLength).join('') : '';
+  return `${start}…${end}`;
+}
+
+/**
+ * Abbreviate a displayed command to fit `maxChars`: keep the subcommand and
+ * its options intact at the end, shorten long path arguments in the prefix,
+ * and fall back to keeping the prefix start and the intact suffix separated
+ * by an ellipsis.
+ *
+ * @param {string} command
+ * @param {number} maxChars
+ * @returns {string}
+ */
+function abbreviateCommand(command, maxChars) {
+  if (!Number.isFinite(maxChars) || maxChars <= 0) return '';
+  if (Array.from(command).length <= maxChars) return command;
+  const tokens = splitCommandTokens(command);
+  const subIndex = findComposeSubcommandIndex(tokens);
+  if (subIndex <= 0 || subIndex >= tokens.length) {
+    return fitMiddleWithEllipsis(command, maxChars);
+  }
+  const prefixTokens = tokens.slice(0, subIndex);
+  const suffix = tokens.slice(subIndex).join(' ');
+  const suffixLength = Array.from(suffix).length;
+  if (suffixLength >= maxChars) {
+    return fitMiddleWithEllipsis(suffix, maxChars);
+  }
+  const maxPrefix = maxChars - suffixLength - 1;
+
+  const pathIndices = [];
+  for (let index = 0; index < prefixTokens.length; index += 1) {
+    if (isPathLikeToken(prefixTokens[index])) pathIndices.push(index);
+  }
+  if (pathIndices.length > 0) {
+    const pathIndexSet = new Set(pathIndices);
+    const nonPathLength = prefixTokens.reduce(
+      (sum, token, index) =>
+        sum + (pathIndexSet.has(index) ? 0 : Array.from(token).length),
+      0
+    );
+    const spaces = Math.max(0, prefixTokens.length - 1);
+    const pathBudget = maxPrefix - nonPathLength - spaces;
+    if (pathBudget >= pathIndices.length) {
+      let remaining = pathBudget;
+      const assignments = new Map();
+      for (let k = 0; k < pathIndices.length; k += 1) {
+        const tokenIndex = pathIndices[k];
+        const count = pathIndices.length - k;
+        const share = Math.floor(remaining / count);
+        const originalLength = Array.from(prefixTokens[tokenIndex]).length;
+        const target = Math.max(1, Math.min(originalLength, share));
+        assignments.set(tokenIndex, target);
+        remaining -= target;
+      }
+      const shortenedPrefix = prefixTokens
+        .map((token, index) =>
+          assignments.has(index)
+            ? shortenPathToken(token, assignments.get(index))
+            : token
+        )
+        .join(' ');
+      const candidate = `${shortenedPrefix} ${suffix}`;
+      if (Array.from(candidate).length <= maxChars) return candidate;
+    }
+  }
+
+  const shownTokens = [];
+  for (const token of prefixTokens) {
+    const next = [...shownTokens, token].join(' ');
+    if (Array.from(next).length + 2 <= maxPrefix) shownTokens.push(token);
+    else break;
+  }
+  const prefixPart =
+    shownTokens.length > 0
+      ? `${shownTokens.join(' ')} …`
+      : fitStartWithEllipsis(prefixTokens[0] ?? '', maxPrefix);
+  return `${prefixPart} ${suffix}`;
+}
+
+/**
+ * Spread the available command rows among the commands, giving every command
+ * at least one row and then feeding the commands that need more rows most.
+ *
+ * @param {string[]} commands
+ * @param {number} availableRows
+ * @param {number} width
+ * @returns {number[]}
+ */
+function allocateCommandRows(commands, availableRows, width) {
+  const natural = commands.map((command) =>
+    Math.max(1, wrapCommand(command, width).length)
+  );
+  const total = natural.reduce((sum, count) => sum + count, 0);
+  if (availableRows <= 0 || commands.length === 0) return [];
+  if (total <= availableRows) return natural;
+  const allocations = new Array(commands.length).fill(1);
+  let remaining = availableRows - commands.length;
+  while (remaining > 0) {
+    let bestIndex = -1;
+    let bestDeficit = 0;
+    for (let index = 0; index < commands.length; index += 1) {
+      const deficit = natural[index] - allocations[index];
+      if (deficit > bestDeficit) {
+        bestDeficit = deficit;
+        bestIndex = index;
+      }
+    }
+    if (bestIndex === -1) break;
+    allocations[bestIndex] += 1;
+    remaining -= 1;
+  }
+  return allocations;
+}
+
 /**
  * Enforce the row budget: optional blanks go first, then the title, then the
  * cwd; if required rows still overflow, the lowest-priority rows go last
@@ -179,13 +506,6 @@ function buildConfirmingRows({
   budget,
 }) {
   const compose = STRINGS.projects.compose;
-  const commandChunks = [];
-  for (const command of commands) {
-    for (const chunk of wrapCommand(command, width)) {
-      commandChunks.push(chunk);
-    }
-  }
-
   const notices = [];
   if (action === 'down') {
     if (Number.isFinite(subjectCount)) {
@@ -196,17 +516,42 @@ function buildConfirmingRows({
     notices.push(compose.rebuildNotice);
   }
 
-  // Notices and the key hint are never given up for commands; if the command
-  // text is too long for the room left, keep the first chunks and mark the cut.
+  // Notices and the key hint are never given up for commands. Spread the
+  // remaining rows among the commands; never drop the second command, and
+  // abbreviate long path arguments in the middle when a command needs more
+  // rows than it was given. Commands that already fit stay exact.
   const availableForCommands = Math.max(0, budget - notices.length - 1);
-  let keptChunks = commandChunks;
-  if (commandChunks.length > availableForCommands) {
-    keptChunks = commandChunks.slice(0, availableForCommands);
-    if (keptChunks.length > 0) {
-      keptChunks[keptChunks.length - 1] = markCut(
-        keptChunks[keptChunks.length - 1],
+  let commandRows = [];
+  if (commands.length > 0 && availableForCommands > 0) {
+    if (commands.length > availableForCommands) {
+      const chunks = [];
+      for (const command of commands) {
+        for (const chunk of wrapCommand(command, width)) chunks.push(chunk);
+      }
+      commandRows = chunks.slice(0, availableForCommands);
+      if (commandRows.length > 0) {
+        commandRows[commandRows.length - 1] = markCut(
+          commandRows[commandRows.length - 1],
+          width
+        );
+      }
+    } else {
+      const allocations = allocateCommandRows(
+        commands,
+        availableForCommands,
         width
       );
+      for (let index = 0; index < commands.length; index += 1) {
+        const command = commands[index];
+        const rowsForCommand = allocations[index] ?? 1;
+        const natural = wrapCommand(command, width);
+        const rendered =
+          natural.length <= rowsForCommand
+            ? command
+            : abbreviateCommand(command, rowsForCommand * width);
+        const chunks = wrapCommand(rendered, width);
+        commandRows.push(...chunks.slice(0, rowsForCommand));
+      }
     }
   }
 
@@ -222,7 +567,7 @@ function buildConfirmingRows({
     { text: '', optional: 'blank', priority: 10, kind: 'blank' },
   ];
 
-  for (const chunk of keptChunks) {
+  for (const chunk of commandRows) {
     rows.push({
       text: fitRow(safeText(chunk), width),
       color: 'cyan',

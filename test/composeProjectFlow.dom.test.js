@@ -84,8 +84,43 @@ await jest.unstable_mockModule(
   })
 );
 
+let appContainers = [];
+let appConnection = {
+  status: 'ok',
+  error: null,
+  isStale: false,
+  nextRetryIn: 0,
+  retry: jest.fn(),
+};
+await jest.unstable_mockModule('../src/hooks/useContainers.js', () => ({
+  useContainers: () => ({
+    containers: appContainers,
+    connection: appConnection,
+  }),
+}));
+await jest.unstable_mockModule('../src/hooks/useContainerHealth.js', () => ({
+  useContainerHealth: () => ({ health: new Map(), details: new Map() }),
+}));
+await jest.unstable_mockModule('../src/hooks/useDockerLauncher.js', () => ({
+  useDockerLauncher: () => ({
+    method: null,
+    status: 'idle',
+    elapsedMs: 0,
+    error: null,
+    canLaunch: false,
+    reset: jest.fn(),
+  }),
+}));
+await jest.unstable_mockModule(
+  '../src/hooks/useSharedContainerStats.js',
+  () => ({
+    useSharedContainerStats: () => ({ stats: new Map(), errors: new Map() }),
+  })
+);
+
 const { useControls } = await import('../src/hooks/useControls.js');
 const { STRINGS } = await import('../src/helpers/strings.js');
+const { default: App } = await import('../src/App.jsx');
 const { resetComposeAvailabilityCache, terminateActiveComposeProcessesSync } =
   await import('../src/helpers/composeService.js');
 const { createFakeDockerEnv, installFakePath } = await import(
@@ -674,6 +709,42 @@ if (args[0] === 'compose' && args[1] === 'version') {
       jest.advanceTimersByTime(600);
     });
     expect(mockExit).toHaveBeenCalledTimes(1);
+  });
+
+  test('App hides the bottom HUD while the process panel is active at 80x15 and 80x24', async () => {
+    for (const rows of [15, 24]) {
+      const fixture = labelFixture('cddt-nuevo');
+      installFakeDocker(DOCKER_READY);
+      appContainers = fixture.containers;
+      appConnection = CONNECTION();
+      const utils = render(<App rows={rows} />);
+      await act(async () => {});
+
+      await press('', { tab: true });
+      await waitFor(
+        () =>
+          utils.queryByText(STRINGS.projects.bindings.rebuild.label) !== null
+      );
+
+      await press('b');
+      const text = utils.container.textContent;
+      expect(text).toContain(STRINGS.projects.compose.confirmKeys);
+      expect(text).toContain('build --no-cache');
+      expect(text).toContain('up -d --force-recreate');
+      expect(text).toContain(STRINGS.projects.compose.rebuildNotice);
+      expect(text.match(/\[Enter\]/g)).toHaveLength(1);
+      expect(text.match(/\[Esc\]/g)).toHaveLength(1);
+      expect(
+        utils.queryByText(STRINGS.projects.bindings.rebuild.label)
+      ).toBeNull();
+
+      await press('', { escape: true });
+      expect(
+        utils.queryByText(STRINGS.projects.bindings.rebuild.label)
+      ).toBeTruthy();
+      utils.unmount();
+      await act(async () => {});
+    }
   });
 });
 

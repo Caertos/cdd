@@ -573,6 +573,117 @@ describe('ProcessOutputPanel — height ceiling', () => {
     }
   );
 
+  test('height 5 rebuild confirmation with long -f paths keeps both commands, notice and hint', () => {
+    const longPath = `/very/long/${'segment/'.repeat(18)}project/compose.yaml`;
+    const commands = [
+      `docker compose -p blog -f ${longPath} build --no-cache`,
+      `docker compose -p blog -f ${longPath} up -d --force-recreate`,
+    ];
+    for (const height of [5, 11]) {
+      const { container, unmount } = render(
+        <ProcessOutputPanel
+          command={commands.join('\n')}
+          commands={commands}
+          lines={[]}
+          status="confirming"
+          exitCode={null}
+          action="rebuild"
+          projectName="blog"
+          cwd="/srv/blog"
+          columns={80}
+          height={height}
+        />
+      );
+      const text = container.textContent;
+      expect(text).toContain('build --no-cache');
+      expect(text).toContain('up -d --force-recreate');
+      expect(text).toContain(compose.rebuildNotice);
+      expect(text).toContain(compose.confirmKeys);
+      expect(text).toContain('docker compose');
+      expect(text).toContain('-p blog');
+      expect(text).toContain('…');
+      expectFits(container, height);
+      unmount();
+    }
+  });
+
+  test('B confirmation keeps a quoted -f path with spaces as one token and abbreviates its middle', () => {
+    const spacedPath = `"/very/long path/${'with spaces/'.repeat(14)}my project/compose.yaml"`;
+    const commands = [
+      `docker compose -p blog -f ${spacedPath} build --no-cache`,
+      `docker compose -p blog -f ${spacedPath} up -d --force-recreate`,
+    ];
+    const { container } = render(
+      <ProcessOutputPanel
+        command={commands.join('\n')}
+        commands={commands}
+        lines={[]}
+        status="confirming"
+        exitCode={null}
+        action="rebuild"
+        projectName="blog"
+        columns={80}
+        height={5}
+      />
+    );
+    const text = container.textContent;
+    expect(text).toContain('build --no-cache');
+    expect(text).toContain('up -d --force-recreate');
+    expect(text).toContain('…');
+    expect(text).toMatch(/"\/very[^"]*…[^"]*compose\.yaml"/);
+    expect(text).toContain(compose.confirmKeys);
+    expectFits(container, 5);
+  });
+
+  test('B confirmation uses the wider width at columns=120 and only abbreviates when needed', () => {
+    const longPath = `/very/long/${'segment/'.repeat(18)}project/compose.yaml`;
+    const commands = [
+      `docker compose -p blog -f ${longPath} build --no-cache`,
+      `docker compose -p blog -f ${longPath} up -d --force-recreate`,
+    ];
+    const wide = render(
+      <ProcessOutputPanel
+        command={commands.join('\n')}
+        commands={commands}
+        lines={[]}
+        status="confirming"
+        exitCode={null}
+        action="rebuild"
+        projectName="blog"
+        columns={120}
+        height={11}
+      />
+    );
+    const wideText = wide.container.textContent;
+    expect(wideText).toContain(commands[0]);
+    expect(wideText).toContain(commands[1]);
+    expect(wideText).not.toContain('…');
+    expect(wideText).toContain(compose.confirmKeys);
+    expectFits(wide.container, 11);
+    wide.unmount();
+
+    const compact = render(
+      <ProcessOutputPanel
+        command={commands.join('\n')}
+        commands={commands}
+        lines={[]}
+        status="confirming"
+        exitCode={null}
+        action="rebuild"
+        projectName="blog"
+        columns={120}
+        height={5}
+      />
+    );
+    const compactText = compact.container.textContent;
+    expect(compactText).toContain('build --no-cache');
+    expect(compactText).toContain('up -d --force-recreate');
+    expect(compactText).toContain(compose.rebuildNotice);
+    expect(compactText).toContain(compose.confirmKeys);
+    expect(compactText).toContain('…');
+    expectFits(compact.container, 5);
+  });
+
   test('columns=120 uses the wider terminal width instead of wrapping at 72', () => {
     const line = `Error: ${'E'.repeat(100)}`;
     const wide = render(

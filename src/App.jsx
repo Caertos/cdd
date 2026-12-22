@@ -265,7 +265,7 @@ export default function App({ rows }) {
       nav={<ViewTabs views={controls.views} active={controls.activeView} />}
       content={viewContent}
       hud={
-        controls.creatingContainer ? null : (
+        controls.creatingContainer || processActive ? null : (
           <KeyHUD bindings={controls.keymapBindings} />
         )
       }
