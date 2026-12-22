@@ -73,6 +73,7 @@ await jest.unstable_mockModule('../src/hooks/useControls.js', () => ({
   useControls: () => ({
     selected: 0,
     selectedContainer,
+    logsContainer: selectedContainer,
     view,
     activeView,
     views: [

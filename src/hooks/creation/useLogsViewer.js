@@ -52,6 +52,7 @@ const TO_THE_TOP = Number.MAX_SAFE_INTEGER;
  * @property {boolean} canLoadEarlier - The start of the log is not loaded and loading more can help
  * @property {function} loadEarlier - Reads an older chunk with the fetcher it is given and puts it in front
  * @property {object} logsStreamRef - Ref to the { stop() } handle returned by getLogsStream
+ * @property {Object|null} container - The container the logs were opened on
  * @property {function} openLogs - Opens the viewer on an empty buffer ({ reachedStart } says whether what arrives begins at the log's first line)
  * @property {function} stopLogsStream - Stops the stream without touching the UI state
  * @property {function} closeLogs - Helper to close logs and cleanup
@@ -67,6 +68,9 @@ const TO_THE_TOP = Number.MAX_SAFE_INTEGER;
  */
 export function useLogsViewer() {
   const [showLogs, setShowLogs] = useState(false);
+  // The container whose logs are open, remembered until the viewer closes so
+  // a list refresh cannot swap the title onto another container.
+  const [container, setContainer] = useState(null);
   const [buffer, setBuffer] = useState(() => createLogBuffer());
   const logs = buffer.lines;
   // "Load earlier lines": 'idle' | 'loading' | 'failed'.
@@ -382,9 +386,15 @@ export function useLogsViewer() {
    * @param {Object} [options]
    * @param {boolean} [options.reachedStart=false] - What arrives begins at the log's first line
    * @param {string} [options.containerId] - Whose log "load earlier lines" reads
+   * @param {Object} [options.container=null] - Container the logs are opened on
    */
-  function openLogs({ reachedStart = false, containerId = null } = {}) {
+  function openLogs({
+    reachedStart = false,
+    containerId = null,
+    container = null,
+  } = {}) {
     setShowLogs(true);
+    setContainer(container ?? null);
     updateBuffer(() => createLogBuffer({ reachedStart }));
     containerIdRef.current = containerId;
     resetEarlier();
@@ -412,6 +422,7 @@ export function useLogsViewer() {
     // on its way (D9).
     stopLogsStream();
     setShowLogs(false);
+    setContainer(null);
     updateBuffer(() => createLogBuffer());
     resetEarlier();
     resetView();
@@ -439,6 +450,7 @@ export function useLogsViewer() {
     canLoadEarlier,
     loadEarlier,
     logsStreamRef,
+    container,
     openLogs,
     stopLogsStream,
     closeLogs,

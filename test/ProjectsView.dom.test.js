@@ -88,6 +88,7 @@ function buildControls({
   logsFollowing = true,
   logsPending = 0,
   logsSearch = null,
+  logsContainer,
 } = {}) {
   const { projects, loose } = groupByProject(containers);
   const summaries = new Map();
@@ -97,6 +98,12 @@ function buildControls({
   const rows = flattenProjectRows(projects, loose, collapsed);
   const selectedProjectRow =
     rows.find((row) => row && row.id === selectedId) ?? null;
+  const resolvedLogsContainer =
+    logsContainer !== undefined
+      ? logsContainer
+      : selectedProjectRow?.kind === 'service'
+        ? selectedProjectRow.container
+        : null;
   return {
     projects: {
       projects,
@@ -107,6 +114,7 @@ function buildControls({
       toggle: jest.fn(),
     },
     selectedProjectRow,
+    logsContainer: resolvedLogsContainer,
     message,
     messageColor,
     helpContext,
@@ -263,6 +271,7 @@ describe('ProjectsView', () => {
     const controls = buildControls({
       containers: [shopApi, shopDb],
       selectedId: 'container:shop-db',
+      logsContainer: shopDb,
       logs: ['alpha', 'beta'],
       message: 'Logs message',
       messageColor: 'yellow',
@@ -277,6 +286,23 @@ describe('ProjectsView', () => {
     expect(getByText('beta')).toBeTruthy();
     expect(getByText('Logs message')).toBeTruthy();
     expect(queryByText(STRINGS.projects.startNote)).toBeNull();
+  });
+
+  test('keeps the opened logs container title even if the selected row points elsewhere', () => {
+    const controls = buildControls({
+      containers: [shopApi, shopDb],
+      selectedId: 'container:shop-api',
+      logsContainer: shopDb,
+      logs: ['alpha'],
+    });
+    const { getByText, queryByText } = renderProjects(controls, {
+      showLogsPanel: true,
+      logLines: 10,
+    });
+
+    expect(getByText(STRINGS.logsTitle('shop-db-1'))).toBeTruthy();
+    expect(queryByText(STRINGS.logsTitle('shop-api-1'))).toBeNull();
+    expect(queryByText(STRINGS.logsTitle(undefined))).toBeNull();
   });
 
   test('windows the rows and reports hidden rows below', () => {

@@ -131,7 +131,7 @@ export function ContainersView({
           headNotice={controls.logsHead}
           highVolume={controls.logsHighVolume}
           onExit={controls.exitLogs}
-          container={controls.selectedContainer}
+          container={controls.logsContainer}
           height={logLines}
           scrollOffset={controls.logsScrollOffset}
           following={controls.logsFollowing}

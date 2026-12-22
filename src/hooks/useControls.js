@@ -698,14 +698,22 @@ export function useControls(containers = [], overrides = {}) {
               : null;
           if (!container) return;
           const { tail, reachedStart } = initialLogRequest(container.state);
-          logsViewer.openLogs({ reachedStart, containerId: container.id });
+          logsViewer.openLogs({
+            reachedStart,
+            containerId: container.id,
+            container,
+          });
           startLogsStream(container.id, tail);
           return;
         }
         const container = selection.selectedContainer;
         if (!container) return;
         const { tail, reachedStart } = initialLogRequest(container.state);
-        logsViewer.openLogs({ reachedStart, containerId: container.id });
+        logsViewer.openLogs({
+          reachedStart,
+          containerId: container.id,
+          container,
+        });
         startLogsStream(container.id, tail);
       },
       'project.toggle': () => {
@@ -1128,6 +1136,7 @@ export function useControls(containers = [], overrides = {}) {
   return {
     selected: selection.selected,
     selectedContainer,
+    logsContainer: logsViewer.container,
     setSelected: selection.setSelected,
     // Ordered list, its unfiltered size and the active mode — one object the
     // App reads instead of re-deriving the order on its own.

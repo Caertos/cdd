@@ -83,11 +83,7 @@ export function ProjectsView({
           headNotice={controls.logsHead}
           highVolume={controls.logsHighVolume}
           onExit={controls.exitLogs}
-          container={
-            selectedProjectRow?.kind === 'service'
-              ? selectedProjectRow.container
-              : null
-          }
+          container={controls.logsContainer ?? null}
           height={logLines}
           scrollOffset={controls.logsScrollOffset}
           following={controls.logsFollowing}
