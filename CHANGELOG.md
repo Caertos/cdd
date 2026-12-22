@@ -15,6 +15,10 @@ The Projects view is real now. Containers created by Docker Compose are grouped 
 - **Grouped `I` / `P` / `R` actions** on a project header act on the whole project; on a service or loose row they act only on that container. Only containers in an actionable state are targeted, batches run sequentially with visible progress, a failure does not stop the rest and failed containers are named at the end, and only one batch runs at a time. (TASK-13)
 - **The view states that starting containers only starts the existing ones**; it does not recreate them from the YAML file. (TASK-13)
 
+### Fixed
+- **Project batch messages stay on one row and use Compose service names.** Failure messages list at most three services plus `+N more`, keeping only the first failure's short Docker reason, and progress messages also use the service names. (TASK-13)
+- **The log viewer title stays pinned to the container whose logs were opened**, even when that container disappears on refresh and the selection moves, in both Containers and Projects. (TASK-13)
+
 ## [5.0.0] - 2026-11-05
 
 The interface is now organised in views by subject, inside a frame that never goes away. Before, opening something (the creation wizard, the logs) replaced the whole screen and you lost sight of the header and the list. Now the header, the tabs and the key hints stay put and what you open appears inside them. This is the major jump of the roadmap: the shape of the app changes, `Tab` and the digits mean something new, and `App.jsx` is rewritten.
